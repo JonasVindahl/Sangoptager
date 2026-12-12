@@ -23,9 +23,10 @@ push til `main` og gør følgende:
    release, `Sangoptager-windows.zip` og `.sha256`-filen som appens
    selv-opdatering verificerer imod
 
-Trin 4 og 5 kører kun ved push til `main`. Et manuelt byg (Actions → "Byg
-Windows-app" → *Run workflow* på en gren) kører trin 1-3 og udgiver aldrig
-noget. Det er måden at prøve Windows-delen på, før der merges.
+Der oprettes kun tag og release ved push til `main`. Et manuelt byg (Actions →
+"Byg Windows-app" → *Run workflow* på en gren) kører det hele til og med
+kontrollen af, om releaset findes, men udgiver aldrig noget. Det er måden at
+prøve Windows-delen på, før der merges.
 
 Python og pakkerne i bygget er låst i `constraints-build.txt`. En opgradering
 er en bevidst ændring af den fil, ikke noget der sker af sig selv ved et merge.

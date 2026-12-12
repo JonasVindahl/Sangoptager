@@ -200,11 +200,13 @@ jobs:
       # så laver workflow'en tag og release selv. Findes releaset allerede,
       # springes det over, så almindelige main-push ikke rører noget.
       #
-      # Alle trin herfra og ned kræver push til main. Betingelsen står på
-      # hvert trin for sig, så intet release-trin kan køre uden den.
+      # De to første trin læser kun (versionen i koden, og hvad der findes på
+      # GitHub) og kører også i et manuelt prøvebyg, så de er afprøvet, før
+      # de afgør en udgivelse. De to sidste skriver, og de kræver push til
+      # main. Betingelsen står på hvert af dem for sig, så intet release-trin
+      # kan køre uden den.
       - name: Aflæs version
         id: version
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $m = Select-String -Path sangoptager\__init__.py -Pattern '__version__\s*=\s*"([^"]+)"'
@@ -215,7 +217,6 @@ jobs:
 
       - name: Findes releaset allerede?
         id: existing
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
