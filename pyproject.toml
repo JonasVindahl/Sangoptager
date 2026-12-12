@@ -6,6 +6,10 @@ requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.7",
     "mutagen>=1.47",
+    # HTTPS i updateren: Windows' egen certifikatkontrol, med certifis
+    # rodcertifikater som reserve (se update._SSL_ROUTES)
+    "truststore>=0.10",
+    "certifi>=2024.8.30",
     "PyAudioWPatch>=0.2.12; sys_platform == 'win32'",
     "sounddevice>=0.4.6; sys_platform != 'win32'",
 ]

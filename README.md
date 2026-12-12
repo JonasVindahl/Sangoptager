@@ -79,6 +79,16 @@ skæv optagelse kan re-mixes i stedet for at skulle synges om.
 **Selv-opdatering:** Appen tjekker GitHub Releases ved opstart. Er der en ny
 version, vises et banner med "Opdatér nu" — appen downloader, verificerer
 zippens SHA256 mod releasens `.sha256`-fil, udskifter sig selv og genstarter.
+Mangler `.sha256`-filen i releasen, installeres der ikke.
+
+Tjek og download går over HTTPS med **Windows' egen certifikatkontrol** (pakken
+`truststore`), den samme som browseren bruger. Pythons indbyggede kontrol
+kender kun de rodcertifikater, der tilfældigvis allerede ligger i Windows'
+lager, og hos brugeren fejlede hvert andet tjek derfor med "unable to get
+issuer certificate", uden at det kunne ses andre steder end i loggen. Virker
+Windows' kontrol ikke, prøves de rodcertifikater appen selv har med
+(`certifi`) og til sidst Pythons egen. Certifikatkontrollen slås aldrig fra,
+og loggen siger hvilken vej der virkede.
 
 Den installerede version står i **øverste venstre hjørne** ved siden af navnet,
 så man altid kan se, om en opdatering rent faktisk er slået igennem. Vil man
@@ -86,7 +96,8 @@ ikke vente på næste opstart, ligger der et **"Søg nu"** under ⚙ →
 *Opdatering*, som svarer med det samme — også når alt er opdateret. Skete
 udskiftningen ikke — updateren fejlede i tavshed — opdager appen det ved næste
 opstart og skifter banneret ud med "Hent manuelt", der åbner download-siden,
-i stedet for at tilbyde den samme opdatering igen og igen.
+i stedet for at tilbyde den samme opdatering igen og igen. Banneret kommer
+ved hver opstart, indtil den nye version faktisk kører.
 
 Opdateringen rammer **den mappe appen faktisk kører fra** (`sys.executable`),
 ikke en hardkodet sti — så en genvej på skrivebordet peger på samme exe
@@ -102,6 +113,11 @@ fremmede processer. Filer i brug kan ikke overskrives, men de kan omdøbes:
 den gamle udgave flyttes til `.gammel` og ryddes ved næste opstart. Fejler
 noget undervejs, rulles alt tilbage, så installationen aldrig efterlades
 halvfærdig, og appen kører videre som før.
+
+Oprydningen sletter kun de filer, udskiftningen selv har flyttet til side. De
+skrives i `opdatering_udskiftede_filer.json` i programmappen, før noget røres.
+Andre filer, der tilfældigvis har `.gammel` i navnet, bliver liggende, og en
+sikkerhedskopi slettes ikke, hvis originalen mangler.
 
 Indstillinger (⚙): valg af **mikrofon** og **melodikilde** (hvilken højttaler
 melodien afspilles på), sync-mappe, kunstnernavn og manuelt opdaterings-tjek. Gemmes i
