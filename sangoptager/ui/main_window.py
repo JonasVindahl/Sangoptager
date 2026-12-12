@@ -467,6 +467,10 @@ class MainWindow(QMainWindow):
 
         Er vinduet lavere end mindstehøjden, gør Qt det selv højere.
         """
+        if not self.isVisible():
+            # Før vinduet er vist, har indholdet ingen rigtig bredde, og
+            # ombrydningen ville blive regnet ud for en tilfældig
+            return
         central = self.centralWidget()
         floor = self._MIN_HEIGHT + self._extra_height()
         need = (self._root_layout.totalMinimumHeightForWidth(central.width())

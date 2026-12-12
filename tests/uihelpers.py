@@ -227,6 +227,9 @@ def window(qapp, home, messages, monkeypatch):
     fake_mix.release.set()
     if win._worker is not None:
         win._worker.wait(10_000)
+    # En QThread, der nedlægges mens den kører, afbryder hele testkørslen
+    if win._titles_worker is not None:
+        win._titles_worker.wait(10_000)
     win.recording = False
     win.hide()
     win.deleteLater()

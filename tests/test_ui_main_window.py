@@ -481,10 +481,33 @@ def test_long_device_names_never_squeeze_the_balance(window):
 
 def test_window_can_shrink_again_after_being_tall(window):
     """Mindstehøjden må ikke hænge fast på det, indholdet krævede, mens
-    vinduet var stort og skalaen høj."""
-    floor = window.minimumHeight()
-    window.resize(window.minimumWidth(), 900)
+    vinduet var stort og skalaen høj: vinduet skal lande samme sted, hver
+    gang det gøres lille igen.
+
+    Hvor det lander, afhænger af skrifttypen. Med Windows' kræver indholdet
+    lidt mere end designets 380, og så er det layoutets krav, der gælder.
+    """
+    width, floor = window.minimumWidth(), window._MIN_HEIGHT
+    landed = []
+    for _ in range(2):
+        window.resize(width, 900)
+        pump(100)
+        window.resize(width, floor)
+        pump(100)
+        landed.append(window.height())
+    assert landed[0] == landed[1]
+    assert 0 <= landed[0] - floor < 40
+    central = window.centralWidget()
+    assert (central.layout().totalMinimumHeightForWidth(central.width())
+            <= central.height())
+
+
+def test_hidden_window_is_not_resized_by_its_content(window):
+    """Et vindue, der ikke er vist, har ikke en bredde at regne ombrydningen
+    ud for. Blev højden tilpasset dér, kunne vinduet åbne alt for højt."""
+    window.hide()
+    pump(50)
+    before = window.minimumHeight()
+    window.device_label.setText("Mikrofon: " + "et langt navn " * 30)
     pump(100)
-    window.resize(window.minimumWidth(), floor)
-    pump(100)
-    assert window.height() == floor
+    assert window.minimumHeight() == before

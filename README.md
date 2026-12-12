@@ -139,7 +139,8 @@ hentet, og knappen "Installér nu" bliver først aktiv, når optagelsen er gemt
 eller slettet. Kan den nye version ikke startes efter udskiftningen, skifter
 banneret til "Hent manuelt" i stedet for at blive stående på "Genstarter…".
 Bannerets tekst ombrydes, og vinduet giver banneret plads, så det ikke klemmer
-lydbalancen sammen i et lille vindue.
+lydbalancen sammen i et lille vindue. Det samme gælder enhedsnavne, der er så
+lange, at de fylder flere linjer.
 
 Tjek og download går over HTTPS med **Windows' egen certifikatkontrol** (pakken
 `truststore`), den samme som browseren bruger. Pythons indbyggede kontrol
