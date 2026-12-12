@@ -1,7 +1,8 @@
-"""SANGOPTAGER_KRAEV_FFMPEG i tests/conftest.py.
+"""SANGOPTAGER_KRAEV_FFMPEG i tests/ffmpeg_krav.py.
 
 Køres som en separat pytest-proces på en lille prøvemappe med en kopi af
-conftest.py, så PATH kan fjernes, uden at det rører den kørende testsession.
+ffmpeg_krav.py, så PATH kan fjernes, uden at det rører den kørende
+testsession.
 """
 
 from __future__ import annotations
@@ -32,7 +33,10 @@ def test_unrelated_skip():
 
 
 def _run_pytest(tmp_path, require: bool, with_ffmpeg: bool):
-    shutil.copy(os.path.join(HERE, "conftest.py"), tmp_path / "conftest.py")
+    shutil.copy(os.path.join(HERE, "ffmpeg_krav.py"), tmp_path / "ffmpeg_krav.py")
+    (tmp_path / "conftest.py").write_text(
+        "from ffmpeg_krav import pytest_runtest_makereport, pytest_sessionstart\n",
+        encoding="utf-8")
     (tmp_path / "test_sample.py").write_text(SAMPLE_TESTS, encoding="utf-8")
     env = dict(os.environ)
     env.pop("SANGOPTAGER_KRAEV_FFMPEG", None)

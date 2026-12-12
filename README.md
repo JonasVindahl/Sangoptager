@@ -31,6 +31,28 @@ midt i det hele, siger statuslinjen til med det samme. Appen kan kun køre i
 én instans — endnu et dobbeltklik fronter bare det åbne vindue.
 Fejlsøgning: `%APPDATA%\Sangoptager\app.log`.
 
+**En optagelse går ikke tabt:** Fra Stop og til sangen ligger i sync-mappen,
+er der ingen vej, hvor optagelsen forsvinder af sig selv.
+
+- Fejler gemmet, uanset årsag, bliver optagelsen liggende, knappen bliver gul
+  ("Gem eller slet optagelsen"), og en kopi af de rå spor lægges i arkivet i
+  en mappe mærket `IKKE GEMT`. De kopier ryddes aldrig automatisk.
+- Lukkes vinduet midt i en optagelse, stoppes den først, og gem-dialogen
+  kommer frem. Lukkes det, mens der gemmes, gør gemmet sig færdigt, og vinduet
+  lukker selv bagefter.
+- Lukkes gem-dialogen med X eller Esc, mens prøvelyt bliver lavet, afbrydes
+  prøvelyttet, og optagelsen venter stadig på Gem eller Slet.
+- Dialogen om en ikke-gemt optagelse fra sidst har knapperne **Gendan** og
+  **Slet**. Esc og X sletter ikke noget: optagelsen bliver liggende, og
+  knappen spørger igen.
+- Kan optagelsen ikke starte (lydkortet svarer ikke), ryddes det halve forsøg
+  op, og næste tryk på Optag begynder forfra.
+- To tryk på Optag/Stop inden for 0,4 sekund tæller som ét, og en holdt
+  mellemrumstast gentager ikke. Tidligere kunne et dobbelttryk starte og
+  stoppe en optagelse på under et sekund.
+- Lydbalancen i hovedvinduet flytter sig ikke med musehjulet eller
+  Home/End/PgUp/PgDn, så den ikke ændres ved et uheld, mens der scrolles.
+
 **Normalisering:** Ved gem måles stemmen, melodien og hele mixet (EBU R128) i
 ét gennemløb, og mixet får derefter **én fast forstærkning**, så det rammer
 -16 LUFS. Forstærkningen ændres aldrig undervejs i sangen. En limiter (loft
@@ -73,7 +95,11 @@ og teksten **KLIP** i stedet for dB-tallet. Først dér er lyden reelt
 forvrænget, og hverken lydbalancen eller normaliseringen kan rette op på det
 bagefter. Klipper stemmen i mere end et sekund i alt, siger gem-dialogen til
 med råd om at synge længere fra mikrofonen eller skrue ned for mikrofonens
-niveau i Windows.
+niveau i Windows. Fra v1.17.0 siger advarslen også, at stemmen så bliver
+lavere i forhold til melodien, og at lydbalancen skal flyttes mod Stemme og
+forholdet høres med Lyt, før der gemmes. Det råd manglede i v1.16.0: dér blev
+mikrofonen skruet ned, balancen blev stående, og sangen blev gemt med stemmen
+for lavt.
 
 **Synkronisering:** Melodisporet skal dække nøjagtig samme tidsrum som
 mikrofonen — fra Optag til Stop. Det kræver to modtræk, fordi WASAPI-loopback
@@ -104,7 +130,16 @@ skæv optagelse kan re-mixes i stedet for at skulle synges om.
 **Selv-opdatering:** Appen tjekker GitHub Releases ved opstart. Er der en ny
 version, vises et banner med "Opdatér nu" — appen downloader, verificerer
 zippens SHA256 mod releasens `.sha256`-fil, udskifter sig selv og genstarter.
-Mangler `.sha256`-filen i releasen, installeres der ikke.
+Mangler `.sha256`-filen i releasen, installeres der ikke, og banneret viser
+"Hent manuelt" i stedet for en knap, der kun kan fejle.
+
+Appen genstarter aldrig midt i noget. Er der trykket Optag, mens opdateringen
+blev hentet, venter installationen: banneret siger, at den nye version er
+hentet, og knappen "Installér nu" bliver først aktiv, når optagelsen er gemt
+eller slettet. Kan den nye version ikke startes efter udskiftningen, skifter
+banneret til "Hent manuelt" i stedet for at blive stående på "Genstarter…".
+Bannerets tekst ombrydes, og vinduet giver banneret plads, så det ikke klemmer
+lydbalancen sammen i et lille vindue.
 
 Tjek og download går over HTTPS med **Windows' egen certifikatkontrol** (pakken
 `truststore`), den samme som browseren bruger. Pythons indbyggede kontrol

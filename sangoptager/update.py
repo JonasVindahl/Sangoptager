@@ -461,12 +461,6 @@ def _pending_marker_path() -> str:
     return os.path.join(_config_dir(), "opdatering_ventende.json")
 
 
-# Sat når denne proces selv har skrevet markøren. Læses den igen i samme
-# proces, er det main_window, der rydder op efter en udskiftning, som blev
-# rullet tilbage, og ikke en genstart, der skal afsløre en fejlet opdatering.
-_marker_written_by_this_process = False
-
-
 def mark_update_pending(tag: str) -> None:
     """Notér hvilken version updateren er ved at installere.
 
@@ -475,11 +469,9 @@ def mark_update_pending(tag: str) -> None:
     igen og igen. En ældre markør overskrives, så en nyere opdatering, der
     går igennem, også fjerner advarslen om en tidligere, der ikke gjorde.
     """
-    global _marker_written_by_this_process
     try:
         with open(_pending_marker_path(), "w", encoding="utf-8") as fh:
             json.dump({"tag": tag, "fra": __version__}, fh)
-        _marker_written_by_this_process = True
     except OSError as exc:
         log.warning("Kunne ikke skrive opdaterings-markør: %s", exc)
 
@@ -487,12 +479,11 @@ def mark_update_pending(tag: str) -> None:
 def take_pending_update() -> dict | None:
     """Læs markøren fra sidste opdateringsforsøg.
 
-    Markøren fjernes kun, når den kørende version er nået op på den ventede
-    (eller den er skrevet af denne proces, se ovenfor). Før blev den fjernet
-    ved første læsning, så advarslen og "Hent manuelt" kun kom ved hver anden
-    opstart, mens appen hele tiden kørte den gamle version.
+    Markøren fjernes kun, når den kørende version er nået op på den ventede.
+    Før blev den fjernet ved første læsning, så advarslen og "Hent manuelt"
+    kun kom ved hver anden opstart, mens appen hele tiden kørte den gamle
+    version.
     """
-    global _marker_written_by_this_process
     path = _pending_marker_path()
     try:
         with open(path, encoding="utf-8") as fh:
@@ -500,14 +491,23 @@ def take_pending_update() -> dict | None:
     except (OSError, ValueError):
         return None
     valid = isinstance(data, dict) and bool(data.get("tag"))
-    if (not valid or _marker_written_by_this_process
-            or update_took_effect(data, __version__)):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
-        _marker_written_by_this_process = False
+    if not valid or update_took_effect(data, __version__):
+        _remove_marker(path)
     return data if valid else None
+
+
+def clear_pending_update() -> None:
+    """Fjern markøren uden at vente på, at versionen nås. Bruges, når
+    udskiftningen blev rullet tilbage i samme kørsel: så er der ingen fejlet
+    opdatering at melde ved næste opstart."""
+    _remove_marker(_pending_marker_path())
+
+
+def _remove_marker(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def update_took_effect(marker: dict, current: str = __version__) -> bool:

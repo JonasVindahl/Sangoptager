@@ -379,6 +379,17 @@ class _Backend:
         self.mic_path = self.loop_path = None
         return stats
 
+    def _discard_writers(self):
+        """Luk writerne efter en start(), der fejlede halvvejs. Ellers bliver
+        WAV-filerne holdt åbne, og på Windows kan temp-mappen så hverken
+        ryddes eller bruges af næste forsøg."""
+        for writer in self.writers:
+            try:
+                writer.close()
+            except Exception as exc:
+                log.warning("Kunne ikke lukke WAV-fil efter fejlet start: %s", exc)
+        self._take_stats()
+
 
 class DualRecorder:
     """Optager mikrofon + systemlyd til to WAV-filer i en given mappe.
@@ -592,6 +603,30 @@ class _WindowsBackend(_Backend):
                         "melodisporet fyldes i stedet ud bagefter", exc)
 
     def start(self, out_dir: str):
+        try:
+            self._start(out_dir)
+        except BaseException:
+            # Fx "Insufficient memory" fra den anden stream: det der nåede at
+            # blive åbnet, skal lukkes igen, så næste tryk på Optag starter
+            # fra en ren tilstand (ægte log: ti tryk, ti fejl i træk)
+            self._abort_start()
+            raise
+
+    def _abort_start(self):
+        streams = list(self._streams)
+        if self._keepalive is not None:
+            streams.append(self._keepalive)
+        for stream in streams:
+            for action in (stream.stop_stream, stream.close):
+                try:
+                    action()
+                except Exception:
+                    pass        # stop på en stream der aldrig startede, osv.
+        self._streams.clear()
+        self._keepalive = None
+        self._discard_writers()
+
+    def _start(self, out_dir: str):
         if self._mic_info is None:
             raise CaptureError(
                 "Ingen mikrofon fundet. Tilslut en mikrofon og prøv igen."
@@ -699,6 +734,21 @@ class _DevBackend(_Backend):
         return f"Mikrofon: {dev['name']}  ·  Melodi: (kun Windows)"
 
     def start(self, out_dir: str):
+        try:
+            self._start(out_dir)
+        except BaseException:
+            # Samme oprydning som i Windows-backenden: intet må blive hængende
+            # åbent efter en fejlet start
+            if self._stream is not None:
+                try:
+                    self._stream.close()
+                except Exception:
+                    pass
+                self._stream = None
+            self._discard_writers()
+            raise
+
+    def _start(self, out_dir: str):
         sd = self._sd
         try:
             index, dev = self._find_mic()

@@ -9,7 +9,7 @@ import shutil
 import time
 import wave
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices,
     QGuiApplication,
@@ -17,6 +17,7 @@ from PySide6.QtGui import (
     QShortcut,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -45,7 +46,7 @@ from ..library import (
 )
 from .. import __version__
 from ..logsetup import log
-from ..rawarchive import archive_recording
+from ..rawarchive import archive_recording, copy_unsaved
 from ..settings import Settings, temp_recording_dir
 from ..update import (
     RELEASES_PAGE,
@@ -55,6 +56,7 @@ from ..update import (
     apply_update,
     can_self_update,
     cleanup_old_versions,
+    clear_pending_update,
     install_dir,
     install_dir_writable,
     launch_new_version,
@@ -64,33 +66,39 @@ from ..update import (
 )
 from .save_dialog import SaveDialog
 from .settings_dialog import SettingsDialog
-from .widgets import BalanceSlider, LevelMeter, RecordButton
+from .widgets import BalanceSlider, LevelMeter, RecordButton, show_message
 
 
 class SaveWorker(QThread):
     """Mixer i temp, verificerer, flytter til sync-mappen og re-tagger albummet."""
 
     done = Signal(str)
-    failed = Signal(str)
+    # Teknisk fejltekst og mappen med arkivkopien af sporene ("" = ingen)
+    failed = Signal(str, str)
 
     def __init__(self, result: RecordingResult, title: str, balance: float,
-                 settings: Settings, parent=None):
+                 settings: Settings, parent=None, *,
+                 unsaved_copy: str | None = None):
         super().__init__(parent)
         self._result = result
         self._title = title
         self._balance = balance
         self._settings = settings
+        # Kopi i arkivet fra et tidligere, fejlet forsøg på at gemme sangen
+        self._unsaved_copy = unsaved_copy
 
     def run(self):
+        now = datetime.datetime.now()
         try:
-            now = datetime.datetime.now()
             dest_dir = album_folder(self._settings.output_dir, now)
             album = os.path.basename(dest_dir)
             os.makedirs(dest_dir, exist_ok=True)
 
             tmp_mp3 = os.path.join(temp_recording_dir(), "mix.mp3")
+            measured: dict = {}
             mixdown(self._result.mic_path, self._result.loop_path,
-                    tmp_mp3, self._balance, self._settings.normalize)
+                    tmp_mp3, self._balance, self._settings.normalize,
+                    measured=measured)
 
             dest = unique_path(
                 os.path.join(dest_dir, build_filename(self._title, now)))
@@ -108,16 +116,45 @@ class SaveWorker(QThread):
                      balance=self._balance, normalize=self._settings.normalize,
                      udfyldte_huller=loop.gaps.count if loop else 0,
                      udfyldt_sek=round(loop.gaps.seconds, 2) if loop else 0.0,
-                     overflows=self._result.overflows),
+                     overflows=self._result.overflows,
+                     maaling=measured),
             )
+            if self._unsaved_copy:
+                # Sangen er gemt nu, så en kopi med "IKKE GEMT" i navnet
+                # ville kun vildlede
+                shutil.rmtree(self._unsaved_copy, ignore_errors=True)
             _cleanup_temp()
             log.info("Gemt '%s' → %s (balance=%.2f, normalize=%s)",
                      self._title, dest, self._balance,
                      self._settings.normalize)
             self.done.emit(f"✓ Gemt — {total} sange i {album}")
-        except (MixdownError, OSError) as exc:
-            log.error("Gem fejlede for '%s': %s", self._title, exc)
-            self.failed.emit(str(exc))
+        except Exception as exc:
+            # ALT fanges: en fejl, der slap ud her, efterlod tidligere knappen
+            # på "Gemmer…", og næste Optag slettede så den ikke-gemte sang
+            log.exception("Gem fejlede for '%s'", self._title)
+            detail = (str(exc) if isinstance(exc, MixdownError)
+                      else f"{type(exc).__name__}: {exc}")
+            self.failed.emit(detail, self._copy_unsaved(now, detail))
+
+    def _copy_unsaved(self, now: datetime.datetime, detail: str) -> str:
+        """Læg straks en kopi af de rå spor i arkivet. Sporene i temp-mappen
+        kan stadig gå tabt (appen lukkes, et nyt forsøg rydder op), og så er
+        arkivet det eneste sted, sangen findes."""
+        if self._unsaved_copy and os.path.isdir(self._unsaved_copy):
+            return self._unsaved_copy
+        try:
+            dest = copy_unsaved(
+                self._result.mic_path, self._result.loop_path,
+                now.strftime("%Y-%m-%d_%H-%M-%S_") + self._title,
+                dict(titel=self._title, fejl=detail, balance=self._balance,
+                     normalize=self._settings.normalize),
+            )
+        except Exception:
+            log.exception("Kunne ikke kopiere de rå spor til arkivet")
+            return ""
+        if dest:
+            log.info("Rå spor af den ikke-gemte sang kopieret til %s", dest)
+        return dest or ""
 
 
 def _cleanup_temp():
@@ -212,6 +249,11 @@ class MainWindow(QMainWindow):
         self._titles_worker: TitlesWorker | None = None
         self._failed_result: RecordingResult | None = None
         self._started_at = 0.0
+        self._save_busy = False         # fra Gem, til gemmet har meldt tilbage
+        self._close_when_saved = False  # luk blev trykket under et gem
+        self._last_toggle = -1e9        # monotonic-tid for sidste start/stop
+        self._unsaved_copy: str | None = None  # arkivkopi efter fejlet gem
+        self._deferred_update: tuple[str, str] | None = None
         self._reset_mic_watchdog()
 
         self._build_ui()
@@ -248,10 +290,18 @@ class MainWindow(QMainWindow):
     def _build_ui(self):
         self.setWindowTitle("Sangoptager")
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
-        self.setMinimumSize(420, 380)
+        self.setMinimumSize(420, self._MIN_HEIGHT)
 
         central = QWidget(self)
         self.setCentralWidget(central)
+        # Banneret kommer og går, og dets tekst skifter højde (se
+        # _fit_minimum_height). Indholdet melder sig med en LayoutRequest,
+        # hver gang noget har skiftet størrelse
+        self._fit_timer = QTimer(self)
+        self._fit_timer.setSingleShot(True)
+        self._fit_timer.setInterval(0)
+        self._fit_timer.timeout.connect(self._fit_minimum_height)
+        central.installEventFilter(self)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(12)
@@ -293,6 +343,9 @@ class MainWindow(QMainWindow):
         banner_layout.setContentsMargins(12, 8, 8, 8)
         self.update_label = QLabel("")
         self.update_label.setObjectName("updateLabel")
+        # Flere af teksterne er hele sætninger. Uden ombrydning blev de
+        # skåret af midt i et ord, hvor vinduet holdt op
+        self.update_label.setWordWrap(True)
         banner_layout.addWidget(self.update_label, stretch=1)
         self.update_btn = QPushButton("Opdatér nu")
         self.update_btn.setObjectName("primary")
@@ -323,7 +376,7 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.mic_meter)
         card_layout.addWidget(self.loop_meter)
 
-        self.balance = BalanceSlider(self.settings.balance)
+        self.balance = BalanceSlider(self.settings.balance, steady=True)
         self.balance.valueChanged.connect(self._balance_changed)
         card_layout.addWidget(self.balance)
         layout.addWidget(card)
@@ -332,21 +385,61 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status)
         self.status.showMessage("Klar")
 
-        QShortcut(QKeySequence(Qt.Key_Space), self, activated=self._toggle)
+        space = QShortcut(QKeySequence(Qt.Key_Space), self,
+                          activated=self._toggle)
+        # En holdt tast må ikke gentage: det gav start+stop på 130-210 ms
+        space.setAutoRepeat(False)
 
         self._scale = 1.0
         self._apply_scale(1.0)
 
     # ── Proportional skalering ─────────────────────────────────────────────
 
-    _BASE_HEIGHT = 430  # design-højden; skalafaktor = vindueshøjde / denne
+    _BASE_HEIGHT = 430  # design-højden; skalafaktor = designets højde / denne
+    _MIN_HEIGHT = 380   # designets mindstehøjde, uden opdaterings-banneret
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        s = min(1.7, max(0.9, self.height() / self._BASE_HEIGHT))
+        self._rescale()
+
+    def eventFilter(self, obj, event):
+        if obj is self.centralWidget() and event.type() == QEvent.LayoutRequest:
+            self._fit_timer.start()
+        return super().eventFilter(obj, event)
+
+    def _banner_height(self) -> int:
+        """Den højde, opdaterings-banneret lægger oven i designet. Teksten
+        ombrydes, så højden regnes ud for den bredde, banneret faktisk har."""
+        if self.update_banner.isHidden():
+            return 0
+        margins = self._root_layout.contentsMargins()
+        width = (self.centralWidget().width()
+                 - margins.left() - margins.right())
+        height = self.update_banner.heightForWidth(width)
+        if height < 0:
+            height = self.update_banner.sizeHint().height()
+        return height + self._root_layout.spacing()
+
+    def _rescale(self):
+        # Banneret hører ikke med til designet: det skal have sin plads oveni.
+        # Ellers voksede skalaen med vinduet, når banneret kom frem, og
+        # indholdet krævede så endnu mere plads, end banneret havde givet
+        design = self.height() - self._banner_height()
+        s = min(1.7, max(0.9, design / self._BASE_HEIGHT))
         if abs(s - self._scale) > 0.03:
             self._scale = s
             self._apply_scale(s)
+
+    def _fit_minimum_height(self):
+        """Giv banneret plads oven i designets mindstehøjde.
+
+        Med en fast mindstehøjde tog banneret pladsen fra kortet nederst i
+        et lille vindue, og lydbalancen blev klemt sammen til en streg, man
+        ikke kunne læse. Er vinduet lavere end det nye mindstemål, gør Qt
+        det selv højere.
+        """
+        self.setMinimumHeight(self._MIN_HEIGHT + self._banner_height())
+        self._rescale()
 
     def _apply_scale(self, s: float):
         """Skalér typografi, metre og luft, så appens proportioner holder."""
@@ -431,6 +524,7 @@ class MainWindow(QMainWindow):
     _MIC_STALL_S = 2.0
 
     def _update_live(self):
+        self._refresh_deferred_update()
         if self.recording and self.recorder:
             # Ur-tid, ikke summerede poll-intervaller: et hakkende UI må ikke
             # få timeren til at vise mindre end der faktisk er optaget
@@ -483,16 +577,34 @@ class MainWindow(QMainWindow):
 
     def _balance_changed(self):
         self.settings.balance = self.balance.value
-        self.settings.save()
+        self._save_settings()
+
+    def _save_settings(self):
+        """Gem indstillingerne uden at lade en skrivefejl vælte det, der er i
+        gang. config.json kan være låst (fx af antivirus); det er ærgerligt,
+        men aldrig værd at miste en optagelse for."""
+        try:
+            self.settings.save()
+        except Exception as exc:
+            log.warning("Kunne ikke gemme indstillingerne: %s", exc)
 
     # ── Optag/Stop ─────────────────────────────────────────────────────────
 
+    # Så længe efter et start/stop ignoreres et nyt tryk. En holdt tast eller
+    # et dobbeltklik gav ellers start og stop på 130-210 ms
+    _TOGGLE_GUARD_S = 0.4
+
     def _toggle(self):
-        if self._worker is not None and self._worker.isRunning():
+        if self._save_busy:
             self.status.showMessage("Vent — er ved at gemme…")
             return
         if self.pending is not None:
             self._resolve_pending()
+            return
+        since = time.monotonic() - self._last_toggle
+        if since < self._TOGGLE_GUARD_S:
+            log.info("Optag/Stop ignoreret %.0f ms efter forrige skift",
+                     since * 1000)
             return
         if not self.recording:
             self._start_recording()
@@ -514,30 +626,65 @@ class MainWindow(QMainWindow):
         if free_mb >= self._MIN_FREE_MB:
             return True
         log.warning("Lav diskplads før optagelse: %d MB fri", free_mb)
-        answer = QMessageBox.warning(
+        answer = show_message(
             self, "Lidt plads tilbage",
             f"Der er kun {free_mb} MB fri plads på disken.\n"
             "En lang optagelse kan løbe tør undervejs.\n\nOptag alligevel?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            icon=QMessageBox.Warning, buttons=("Ja", "Nej"),
+            default="Ja", escape="Nej",
         )
-        return answer == QMessageBox.Yes
+        return answer == "Ja"
 
     def _start_recording(self):
         if self.recorder is None:
             self._init_recorder()
             if self.recorder is None:
-                QMessageBox.critical(self, "Lydfejl",
-                                     "Kunne ikke starte lydsystemet.\n"
-                                     + self.device_label.text())
+                show_message(self, "Lydfejl",
+                             "Kunne ikke starte lydsystemet. Tjek at mikrofonen "
+                             "er tilsluttet, og prøv igen.",
+                             icon=QMessageBox.Critical,
+                             details=self.device_label.text())
                 return
+        # Ligger der spor fra en optagelse, der hverken er gemt eller slettet,
+        # skal brugeren tage stilling først. Ellers ville _cleanup_temp
+        # herunder slette sangen uden et ord
+        leftover = _pending_recording()
+        if leftover is not None:
+            log.warning("Ikke-gemt optagelse fundet ved Optag. Spørger, "
+                        "før der optages igen")
+            self.pending = leftover
+            self._resolve_pending()
+            return
         _cleanup_temp()
         if not self._check_disk_space():
             return
         try:
             self.recorder.start(temp_recording_dir())
         except CaptureError as exc:
-            QMessageBox.critical(self, "Kan ikke optage", str(exc))
+            log.warning("Optagelsen kunne ikke starte: %s", exc)
+            # Ny optager: en mikrofon, der er sat i siden, findes kun ved en
+            # ny gennemgang af enhederne
+            self._recover_recorder()
+            show_message(self, "Kan ikke optage", str(exc),
+                         icon=QMessageBox.Critical)
             return
+        except Exception as exc:
+            # Ægte log: "OSError: [Errno -9992] Insufficient memory" fra
+            # lydkortet, ti tryk i træk, fordi kun CaptureError blev fanget og
+            # den halvt åbnede optager blev genbrugt
+            log.exception("Optagelsen kunne ikke starte")
+            self._recover_recorder()
+            show_message(
+                self, "Kan ikke optage",
+                "Optagelsen kunne ikke starte, fordi lydkortet ikke svarede.\n\n"
+                "Prøv at trykke Optag igen om lidt. Hjælper det ikke, så luk "
+                "andre programmer, der bruger mikrofonen, tag mikrofonen ud og "
+                "sæt den i igen, eller genstart computeren.",
+                icon=QMessageBox.Warning,
+                details=f"{type(exc).__name__}: {exc}",
+            )
+            return
+        self._last_toggle = time.monotonic()
         self.recording = True
         self._elapsed = 0.0
         self._started_at = time.monotonic()
@@ -546,12 +693,37 @@ class MainWindow(QMainWindow):
         self.status.showMessage("Optager…")
         log.info("Optagelse startet (%s)", self.recorder.device_summary())
 
+    def _recover_recorder(self):
+        """Smid optageren væk og lav en ny, så næste tryk på Optag kan virke
+        uden at genstarte appen. Kaldes kun, når der ikke ligger en ikke-gemt
+        optagelse i temp-mappen (se _start_recording), så de halve filer fra
+        det fejlede forsøg kan ryddes."""
+        old, self.recorder = self.recorder, None
+        if old is not None:
+            try:
+                old.close()
+            except Exception as exc:
+                log.warning("Kunne ikke lukke den gamle optager: %s", exc)
+        _cleanup_temp()
+        self._init_recorder()
+
+    def _take_recording(self) -> RecordingResult | None:
+        """Stop optageren. Fejler stop(), ligger sporene stadig på disken."""
+        try:
+            return self.recorder.stop()
+        except Exception:
+            log.exception("Optageren kunne ikke stoppes rent. Læser sporene "
+                          "fra disken i stedet")
+            return _pending_recording()
+
     def _stop_recording(self):
-        self.pending = self.recorder.stop()
+        self.pending = self._take_recording()
         self.recording = False
+        self._last_toggle = time.monotonic()
         self.record_btn.set_state("idle")
         self.status.showMessage("Optagelse stoppet")
-        _log_recording(self.pending)
+        if self.pending is not None:
+            _log_recording(self.pending)
         self._resolve_pending()
 
     def _resolve_pending(self):
@@ -570,12 +742,17 @@ class MainWindow(QMainWindow):
         if action[0] == "save":
             _, title, balance = action
             self.settings.balance = balance
-            self.settings.save()
+            # Hovedvinduets skyder skal vise den balance, sangen blev gemt med
+            self.balance.set_value(balance)
+            self._save_settings()
             self._save(self.pending, title, balance)
             self.pending = None
         elif action[0] == "delete":
             _cleanup_temp()
             self.pending = None
+            # En arkivkopi fra et fejlet gem bliver liggende (brugeren har
+            # kun slettet temp-sporene), men hører ikke til næste sang
+            self._unsaved_copy = None
             self.record_btn.set_state("idle")
             self.status.showMessage("Optagelse slettet")
         else:  # keep — brugeren lukkede dialogen
@@ -589,19 +766,44 @@ class MainWindow(QMainWindow):
     def _save(self, result: RecordingResult, title: str, balance: float):
         self.status.showMessage(f"Gemmer '{title}'…")
         self.record_btn.set_state("busy")
+        self._save_busy = True
         self._failed_result = result  # bevares hvis gemmet fejler
-        self._worker = SaveWorker(result, title, balance, self.settings, self)
+        self._worker = SaveWorker(result, title, balance, self.settings, self,
+                                  unsaved_copy=self._unsaved_copy)
         self._worker.done.connect(self._save_done)
         self._worker.failed.connect(self._save_failed)
+        self._worker.finished.connect(self._save_finished)
         self._worker.start()
 
     def _save_done(self, message: str):
+        self._save_busy = False
+        self._failed_result = None
+        self._unsaved_copy = None
         self.record_btn.set_state("idle")
         self.status.showMessage(message)
+        if self._close_when_saved:
+            # Ingen ny titel-skanning: dens tråd ville stadig køre, når
+            # appen lukker
+            log.info("Sangen er gemt. Lukker vinduet som bedt om")
+            QTimer.singleShot(0, self.close)
+            return
         self._refresh_titles()
 
-    def _save_failed(self, message: str):
-        self.status.showMessage("⚠ Kunne ikke gemme")
+    def _save_finished(self):
+        """Sikkerhedsnet: done/failed sendes altid før finished. Er der
+        stadig ikke meldt tilbage, må knappen ikke blive stående på
+        "Gemmer…". Så regnes gemmet for fejlet."""
+        if self._save_busy:
+            log.error("Gem-tråden sluttede uden at melde tilbage")
+            self._save_failed("Gem-tråden sluttede uden at melde tilbage", "")
+
+    def _save_failed(self, message: str, copy_dir: str = ""):
+        self._save_busy = False
+        # Vinduet bliver åbent med fejlen, også hvis der blev trykket luk
+        self._close_when_saved = False
+        if copy_dir:
+            self._unsaved_copy = copy_dir
+        self.status.showMessage("⚠ Sangen er IKKE gemt")
         # De rå WAV-spor er bevaret, så intet er tabt — prøv igen. Behold det
         # oprindelige resultat, så offset-kompensation og advarsler ikke går
         # tabt ved andet forsøg; kun hvis sporene er væk, læses de fra disk.
@@ -613,10 +815,18 @@ class MainWindow(QMainWindow):
             self.pending = _pending_recording()
         self._failed_result = None
         self.record_btn.set_state("resolve" if self.pending else "idle")
-        QMessageBox.critical(
-            self, "Kunne ikke gemme",
-            f"{message}\n\nOptagelsen er ikke slettet — prøv at gemme igen.",
-        )
+        if self.pending is not None:
+            text = ("Sangen blev ikke gemt, men optagelsen er ikke tabt.\n\n"
+                    "Tryk på den gule knap for at prøve at gemme igen. Bliver "
+                    "det ved med at fejle, så tjek at der er plads på disken, "
+                    "og at sync-mappen findes (⚙).")
+        else:
+            text = "Sangen blev ikke gemt."
+        if copy_dir:
+            text += ("\n\nEn sikkerhedskopi af optagelsen ligger i appens "
+                     "arkiv, mærket \"IKKE GEMT\".")
+        show_message(self, "Kunne ikke gemme", text,
+                     icon=QMessageBox.Critical, details=message)
 
     # ── Selv-opdatering ────────────────────────────────────────────────────
 
@@ -685,6 +895,18 @@ class MainWindow(QMainWindow):
             # mislykkedes — tilbyd ikke den samme knap igen
             self._show_manual_update_banner(info.tag)
             return
+        if info.sha256_url is None:
+            # Uden checksum-fil nægter updateren at installere (zippen kan
+            # ikke kontrolleres). Tilbyd ikke en knap, der kun kan fejle
+            log.warning("Release %s har ingen checksum-fil. Tilbyder kun "
+                        "manuel download", info.tag)
+            self.update_label.setText(
+                f"Ny version {info.tag} findes, men den kan ikke kontrolleres "
+                "automatisk. Hent den manuelt."
+            )
+            self._set_update_button("Hent manuelt", self._open_releases_page)
+            self.update_banner.show()
+            return
         if not install_dir_writable():
             # Fx pakket ud i Program Files: sig det i stedet for at hente
             # hele zippen og fejle bagefter
@@ -699,9 +921,14 @@ class MainWindow(QMainWindow):
             self._set_update_button("Opdatér nu", self._start_update)
         self.update_banner.show()
 
+    def _busy(self) -> bool:
+        """Er appen midt i noget, en genstart ville afbryde: optagelse, en
+        optagelse der venter på gem/slet, et gem, eller en åben dialog?"""
+        return (self.recording or self.pending is not None or self._save_busy
+                or QApplication.activeModalWidget() is not None)
+
     def _start_update(self):
-        if self.recording or self.pending is not None or (
-                self._worker is not None and self._worker.isRunning()):
+        if self._busy():
             self.status.showMessage(
                 "Gør optagelsen færdig først — opdatér bagefter")
             return
@@ -715,6 +942,52 @@ class MainWindow(QMainWindow):
         self._update_dl.start()
 
     def _apply_update(self, new_dir: str, tmp_root: str):
+        if self._busy():
+            # Downloaden tager tid, og imens kan der være trykket Optag.
+            # Tidligere blev exe'en så skiftet ud og appen genstartet midt i
+            # optagelsen. Nu venter den, til appen er ledig
+            log.info("Opdatering %s hentet, men appen er optaget. Venter med "
+                     "at installere", self._update_info.tag)
+            self._deferred_update = (new_dir, tmp_root)
+            self._set_update_button("Installér nu", self._install_deferred_update)
+            self.update_btn.setEnabled(False)
+            self._show_deferred_text(ready=False)
+            self.update_banner.show()
+            return
+        self._install_update(new_dir, tmp_root)
+
+    def _show_deferred_text(self, ready: bool):
+        tag = self._update_info.tag
+        if ready:
+            self.update_label.setText(f"Ny version {tag} er klar til at blive "
+                                      "installeret")
+        else:
+            self.update_label.setText(
+                f"Ny version {tag} er hentet. Den kan installeres, når "
+                "optagelsen er gemt eller slettet.")
+
+    def _refresh_deferred_update(self):
+        """Kaldes løbende: tilbyd den udskudte opdatering, så snart appen
+        er ledig igen, men installér den først, når brugeren trykker."""
+        if self._deferred_update is None:
+            return
+        ready = not self._busy()
+        if ready != self.update_btn.isEnabled():
+            self.update_btn.setEnabled(ready)
+            self._show_deferred_text(ready)
+
+    def _install_deferred_update(self):
+        if self._deferred_update is None:
+            return
+        if self._busy():
+            self.status.showMessage(
+                "Gør optagelsen færdig først, og opdatér bagefter")
+            return
+        new_dir, tmp_root = self._deferred_update
+        self._deferred_update = None
+        self._install_update(new_dir, tmp_root)
+
+    def _install_update(self, new_dir: str, tmp_root: str):
         self.update_label.setText("Installerer…")
         # Notér hvad vi forsøger, så næste opstart kan afsløre, om exe'en
         # rent faktisk blev udskiftet
@@ -724,7 +997,7 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             # Installationen er rullet tilbage; appen kan køre videre
             log.error("Kunne ikke udskifte installationen: %s", exc)
-            take_pending_update()          # ikke en fejlet opdatering at melde
+            clear_pending_update()         # ikke en fejlet opdatering at melde
             self._show_manual_update_banner(self._update_info.tag)
             self.status.showMessage("⚠ Opdatering mislykkedes — hent manuelt")
             return
@@ -733,7 +1006,15 @@ class MainWindow(QMainWindow):
             # deres nu, uanset om udskiftningen lykkedes
             shutil.rmtree(tmp_root, ignore_errors=True)
         self.update_label.setText("Genstarter…")
-        launch_new_version()
+        try:
+            launch_new_version()
+        except Exception:
+            # Ellers stod banneret fast på "Genstarter…", og intet skete
+            log.exception("Den nye version kunne ikke startes")
+            self._show_manual_update_banner(self._update_info.tag)
+            self.status.showMessage(
+                "⚠ Den nye version kunne ikke starte. Hent den manuelt")
+            return
         self.close()
 
     def _update_failed(self, message: str):
@@ -749,29 +1030,63 @@ class MainWindow(QMainWindow):
         recovered = _pending_recording()
         if recovered is None:
             return
-        answer = QMessageBox.question(
+        answer = show_message(
             self, "Ikke-gemt optagelse",
             "Der ligger en optagelse fra sidst, som aldrig blev gemt.\n"
-            "Vil du gemme den nu?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            "Vil du gendanne den, så du kan gemme den nu?",
+            icon=QMessageBox.Question, buttons=("Gendan", "Slet"),
+            default="Gendan",
         )
-        if answer == QMessageBox.Yes:
+        if answer == "Gendan":
             self.pending = recovered
             self._resolve_pending()
-        else:
+        elif answer == "Slet":
+            log.info("Ikke-gemt optagelse fra sidst slettet efter brugerens valg")
             _cleanup_temp()
+        else:
+            # Esc eller X er ingen beslutning. Tidligere slettede alt andet
+            # end Ja sporene; nu bliver de liggende, og knappen spørger igen
+            log.info("Ikke-gemt optagelse fra sidst beholdt (dialog lukket)")
+            self.pending = recovered
+            self.record_btn.set_state("resolve")
+            self.status.showMessage(
+                "Optagelsen fra sidst er IKKE gemt. Tryk på knappen for at "
+                "gemme eller slette den")
 
     # ── Luk ────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
-        self.settings.window_geometry = bytes(self.saveGeometry()).hex()
-        self.settings.save()
+        # Optagelsen stoppes FØR alt andet. Tidligere kom settings.save()
+        # først, og kastede den (config.json låst), lukkede vinduet med
+        # optageren kørende og uden stop
         if self.recording and self.recorder:
-            self.pending = self.recorder.stop()
+            self.pending = self._take_recording()
             self.recording = False
+            self.record_btn.set_state("idle")
+            if self.pending is not None:
+                _log_recording(self.pending)
             self._resolve_pending()
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(30_000)
+        if self._save_busy:
+            # Et luk under "Gemmer…" må ikke afbryde gemmet. Før ventede den
+            # højst 30 sekunder og nedlagde så tråden midt i det hele. Nu
+            # lukker vinduet selv, når sangen er gemt, og bliver åbent med
+            # fejlen, hvis det mislykkes
+            self._close_when_saved = True
+            self.status.showMessage(
+                "Gemmer sangen. Vinduet lukker af sig selv, når den er gemt")
+            log.info("Luk udskudt, til gemmet er færdigt")
+            event.ignore()
+            return
+        self.settings.window_geometry = bytes(self.saveGeometry()).hex()
+        self._save_settings()
+        if self._deferred_update is not None:
+            # Den hentede opdatering fylder let 200 MB; næste start henter den
+            # igen
+            shutil.rmtree(self._deferred_update[1], ignore_errors=True)
+            self._deferred_update = None
         if self.recorder:
-            self.recorder.close()
+            try:
+                self.recorder.close()
+            except Exception as exc:
+                log.warning("Kunne ikke lukke optageren: %s", exc)
         event.accept()

@@ -21,7 +21,7 @@ jobs:
     env:
       # Ingen skærm på runneren; Qt skal tegne i hukommelsen
       QT_QPA_PLATFORM: offscreen
-      # Mixdown-testene må ikke springes over i stilhed, se tests/conftest.py
+      # Mixdown-testene må ikke springes over i stilhed, se tests/ffmpeg_krav.py
       SANGOPTAGER_KRAEV_FFMPEG: "1"
 
     steps:

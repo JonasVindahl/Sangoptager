@@ -355,11 +355,6 @@ def test_cleanup_keeps_entries_it_could_not_delete(tmp_path, monkeypatch):
 
 # ── Markøren for en opdatering der ikke slog igennem (U4) ────────────────────
 
-def _new_process(monkeypatch, upd):
-    """Efterlign en genstart: markøren er ikke skrevet af denne proces."""
-    monkeypatch.setattr(upd, "_marker_written_by_this_process", False)
-
-
 def test_failed_update_marker_survives_until_version_is_reached(
         tmp_path, monkeypatch):
     """Tidligere forsvandt markøren ved første læsning, så 'Hent manuelt'
@@ -368,10 +363,8 @@ def test_failed_update_marker_survives_until_version_is_reached(
 
     monkeypatch.setattr(upd, "_config_dir", lambda: str(tmp_path))
     monkeypatch.setattr(upd, "__version__", "1.4.0")
-    _new_process(monkeypatch, upd)      # så flaget nulstilles efter testen
     upd.mark_update_pending("v1.5.0")
 
-    _new_process(monkeypatch, upd)           # genstart, stadig v1.4.0
     for _opstart in range(3):
         marker = upd.take_pending_update()
         assert marker is not None and marker["tag"] == "v1.5.0"
@@ -383,10 +376,8 @@ def test_marker_is_removed_once_version_is_reached(tmp_path, monkeypatch):
 
     monkeypatch.setattr(upd, "_config_dir", lambda: str(tmp_path))
     monkeypatch.setattr(upd, "__version__", "1.4.0")
-    _new_process(monkeypatch, upd)      # så flaget nulstilles efter testen
     upd.mark_update_pending("v1.5.0")
 
-    _new_process(monkeypatch, upd)
     monkeypatch.setattr(upd, "__version__", "1.5.0")   # udskiftningen virkede
     marker = upd.take_pending_update()
     assert marker is not None and upd.update_took_effect(marker, "1.5.0")
@@ -398,13 +389,25 @@ def test_newer_completed_update_replaces_old_marker(tmp_path, monkeypatch):
 
     monkeypatch.setattr(upd, "_config_dir", lambda: str(tmp_path))
     monkeypatch.setattr(upd, "__version__", "1.4.0")
-    _new_process(monkeypatch, upd)      # så flaget nulstilles efter testen
     upd.mark_update_pending("v1.5.0")              # slog ikke igennem
-    _new_process(monkeypatch, upd)
     assert upd.take_pending_update()["tag"] == "v1.5.0"
 
     upd.mark_update_pending("v1.6.0")              # ny opdatering forsøges
-    _new_process(monkeypatch, upd)
     monkeypatch.setattr(upd, "__version__", "1.6.0")
     assert upd.take_pending_update()["tag"] == "v1.6.0"
     assert upd.take_pending_update() is None
+
+
+def test_clear_pending_update_removes_the_marker(tmp_path, monkeypatch):
+    """Rulles udskiftningen tilbage, er der ingen fejlet opdatering at melde
+    ved næste opstart. Hovedvinduet fjerner da markøren udtrykkeligt."""
+    import sangoptager.update as upd
+
+    monkeypatch.setattr(upd, "_config_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(upd, "__version__", "1.4.0")
+    upd.mark_update_pending("v1.5.0")
+    assert upd.take_pending_update() is not None     # læsning fjerner den ikke
+
+    upd.clear_pending_update()
+    assert upd.take_pending_update() is None
+    upd.clear_pending_update()                       # tåler at den er væk

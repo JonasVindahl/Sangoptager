@@ -1,5 +1,6 @@
 """Custom widgets: pro-audio niveaumeter med peak-hold og klip-visning,
-balance-slider og den store optage-knap med pulserende REC-indikator."""
+balance-slider, den store optage-knap med pulserende REC-indikator og
+beskedbokse med danske knapper."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -18,6 +20,81 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+
+# ── Beskedbokse ──────────────────────────────────────────────────────────────
+
+# Qt's standardknapper (Yes/No/OK) er engelske, uanset sproget i resten af
+# appen. Knapperne laves derfor selv med danske tekster; rollen bestemmer
+# kun placeringen i boksen.
+_BUTTON_ROLES = {
+    "Ja": QMessageBox.YesRole,
+    "Nej": QMessageBox.NoRole,
+    "OK": QMessageBox.AcceptRole,
+    "Annullér": QMessageBox.RejectRole,
+    "Slet": QMessageBox.DestructiveRole,
+}
+
+
+def show_message(parent, title: str, text: str, *,
+                 icon=QMessageBox.Information,
+                 buttons: tuple[str, ...] = ("OK",),
+                 default: str | None = None,
+                 escape: str | None = None,
+                 details: str | None = None) -> str | None:
+    """Vis en modal beskedboks og returnér teksten på den knap, der blev
+    trykket.
+
+    escape er knappen, Esc og X svarer til. Uden den returneres None ved
+    Esc/X, så et valg som "Slet" kun kan ske ved et udtrykkeligt klik.
+    details lægges bag "Vis detaljer": teknisk tekst, som brugeren ikke skal
+    forstå, men som kan læses op i telefonen.
+    """
+    box = QMessageBox(icon, title, text, QMessageBox.NoButton, parent)
+    made = {}
+    for label in buttons:
+        made[label] = box.addButton(label,
+                                    _BUTTON_ROLES.get(label, QMessageBox.AcceptRole))
+    if default is not None:
+        box.setDefaultButton(made[default])
+    if escape is not None:
+        box.setEscapeButton(made[escape])
+    else:
+        # Uden en escape-knap ignorerer QMessageBox både Esc og X. En skjult
+        # knap gør dem til "ingen beslutning" i stedet
+        hidden = box.addButton(QMessageBox.Cancel)
+        hidden.hide()
+        box.setEscapeButton(hidden)
+    if details:
+        box.setDetailedText(details)
+        _danish_details_button(box)
+    box.exec()
+    clicked = box.clickedButton()
+    return next((label for label, button in made.items() if button is clicked),
+                None)
+
+
+def _danish_details_button(box: QMessageBox) -> None:
+    """Qt skriver selv "Show Details..." på knappen og skifter til "Hide
+    Details..." ved hvert klik. Teksten kommer fra Qt's egne oversættelser,
+    og dem har appen ikke med, så den sættes her, hver gang Qt har skiftet."""
+    button = next((b for b in box.buttons()
+                   if box.buttonRole(b) == QMessageBox.ActionRole), None)
+    if button is None:
+        return
+    shown = [False]
+
+    def relabel():
+        button.setText("Skjul detaljer…" if shown[0] else "Vis detaljer…")
+
+    def toggled():
+        # Qt's egen håndtering er koblet på før denne og har allerede skiftet
+        # teksten tilbage til engelsk, når vi når hertil
+        shown[0] = not shown[0]
+        relabel()
+
+    button.clicked.connect(toggled)
+    relabel()
+
 
 # ── Niveaumeter ──────────────────────────────────────────────────────────────
 
@@ -180,10 +257,34 @@ class LevelMeter(QWidget):
 # ── Balance ──────────────────────────────────────────────────────────────────
 
 
-class BalanceSlider(QWidget):
-    """'Melodi ── ● ── Stemme' med procent-udlæsning. Værdi 0..1 (1 = stemme)."""
+class _SteadySlider(QSlider):
+    """Skyder der kun flyttes med vilje: træk og piletaster.
 
-    def __init__(self, value: float = 0.5, parent=None):
+    Den ægte log viste balancen hoppe præcis ét hjulhak ad gangen, uden at
+    brugeren havde rørt den med vilje: musehjulet rammer skyderen, når man
+    scroller hen over vinduet. Home/End og PageUp/PageDown flytter 10-100
+    trin på én gang og er lige så lette at ramme ved et uheld.
+    """
+
+    _JUMP_KEYS = (Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown)
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def keyPressEvent(self, event):
+        if event.key() in self._JUMP_KEYS:
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+
+class BalanceSlider(QWidget):
+    """'Melodi ── ● ── Stemme' med procent-udlæsning. Værdi 0..1 (1 = stemme).
+
+    steady=True: skyderen reagerer ikke på musehjul og spring-taster (se
+    _SteadySlider)."""
+
+    def __init__(self, value: float = 0.5, parent=None, steady: bool = False):
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -205,9 +306,10 @@ class BalanceSlider(QWidget):
         self._left.setObjectName("hintLabel")
         row.addWidget(self._left)
 
-        self._slider = QSlider(Qt.Horizontal)
+        self._slider = (_SteadySlider if steady else QSlider)(Qt.Horizontal)
         self._slider.setRange(0, 100)
-        self._slider.setValue(int(value * 100))
+        # round, ikke int: 0.29 * 100 er 28.999..., som int() gør til 28
+        self._slider.setValue(round(value * 100))
         self._slider.valueChanged.connect(self._update_label)
         row.addWidget(self._slider, stretch=1)
 
@@ -237,7 +339,7 @@ class BalanceSlider(QWidget):
         return self._slider.value() / 100.0
 
     def set_value(self, value: float):
-        self._slider.setValue(int(min(1.0, max(0.0, value)) * 100))
+        self._slider.setValue(round(min(1.0, max(0.0, value)) * 100))
 
     @property
     def valueChanged(self):

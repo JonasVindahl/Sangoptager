@@ -4,6 +4,7 @@ advarsel, hvis et af sporene var nær-stille under optagelsen."""
 from __future__ import annotations
 
 import os
+import threading
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtWidgets import (
@@ -18,12 +19,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..audio.capture import SILENCE_PEAK, RecordingResult
-from ..audio.mixdown import MixdownError, mixdown
+from ..audio.mixdown import MixdownCancelled, mixdown
 from ..library import sanitize_title
 from ..logsetup import log
 from ..settings import temp_recording_dir
 from . import theme
-from .widgets import BalanceSlider
+from .widgets import BalanceSlider, show_message
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -46,6 +47,11 @@ BIG_GAP_S = 2.0
 # ligge højt nok til, at kun hørbar forvrængning når frem til brugeren.
 CLIPPING_S = 1.0
 
+# Prøvelyt-tråde, som dialogen har måttet slippe, fordi mixet ikke lod sig
+# stoppe i tide. En QThread, der destrueres mens den kører, river hele
+# processen ned, så referencen holdes her, til tråden selv er færdig.
+_orphaned_workers: set = set()
+
 
 class _PreviewWorker(QThread):
     done = Signal(str)
@@ -57,14 +63,18 @@ class _PreviewWorker(QThread):
         self._result = result
         self._balance = balance
         self._normalize = normalize
+        self.cancel = threading.Event()
 
     def run(self):
         try:
             path = os.path.join(temp_recording_dir(), "preview.mp3")
             mixdown(self._result.mic_path, self._result.loop_path, path,
-                    self._balance, self._normalize)
+                    self._balance, self._normalize, cancel=self.cancel)
             self.done.emit(path)
-        except MixdownError as exc:
+        except MixdownCancelled:
+            log.info("Prøvelyt-mix afbrudt, fordi dialogen blev lukket")
+        except Exception as exc:
+            log.exception("Prøvelyt fejlede")
             self.failed.emit(str(exc))
 
 
@@ -85,6 +95,7 @@ class SaveDialog(QDialog):
         self._preview_worker: _PreviewWorker | None = None
         self._preview_path: str | None = None
         self._preview_balance: float | None = None
+        self._leaving = False   # sat, når dialogen er på vej ud
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 16)
@@ -170,11 +181,18 @@ class SaveDialog(QDialog):
             )
         elif mic is not None and mic.clipped_seconds >= CLIPPING_S:
             # Sample-værdier i loftet: hørbar forvrængning, som hverken
-            # balancen eller normaliseringen kan rette op på bagefter
+            # balancen eller normaliseringen kan rette op på bagefter.
+            #
+            # Rådet om balancen kom til efter v1.16.0: appen måler ikke de to
+            # spor mod hinanden, så da der blev skruet ned for mikrofonen,
+            # blev stemmen tilsvarende lavere i den færdige fil. Advarslen
+            # var rigtig, men rådet var kun halvt.
             warnings.append(
                 f"Stemmen var så kraftig, at lyden blev forvrænget i "
                 f"{mic.clipped_seconds:.0f} sekunder. Syng lidt længere fra "
-                "mikrofonen, eller skru ned for mikrofonens niveau i Windows."
+                "mikrofonen, eller skru ned for mikrofonens niveau. Stemmen "
+                "bliver så lavere i forhold til melodien: flyt lydbalancen "
+                "mod Stemme, og tryk Lyt for at høre forholdet, før du gemmer."
             )
         if loop is not None and loop.rms_peak < SILENCE_PEAK:
             warnings.append(
@@ -227,15 +245,21 @@ class SaveDialog(QDialog):
         self._preview_worker.start()
 
     def _preview_ready(self, path: str):
+        if self._leaving:
+            return      # mixet blev færdigt lige som dialogen lukkede
         self._preview_path = path
         self._listen_btn.setEnabled(True)
         self._play(path)
 
     def _preview_failed(self, message: str):
+        if self._leaving:
+            return
         self._listen_btn.setEnabled(True)
         self._listen_btn.setText("▶  Lyt")
         self._preview_balance = None
-        QMessageBox.warning(self, "Prøvelyt", f"Kunne ikke lave prøvelyt:\n{message}")
+        show_message(self, "Prøvelyt",
+                     "Prøvelyt kunne ikke laves. Du kan stadig gemme sangen.",
+                     icon=QMessageBox.Warning, details=message)
 
     def _play(self, path: str):
         if self._player is None:
@@ -265,34 +289,73 @@ class SaveDialog(QDialog):
     def _on_save(self):
         title = sanitize_title(self._title_edit.text())
         if not title:
-            QMessageBox.warning(self, "Mangler navn", "Skriv sangens navn først.")
+            show_message(self, "Mangler navn", "Skriv sangens navn først.",
+                         icon=QMessageBox.Warning)
             self._title_edit.setFocus()
             return
         self._finish(("save", title, self._balance.value))
 
     def _on_delete(self):
-        answer = QMessageBox.question(
-            self,
-            "Slet optagelse",
+        answer = show_message(
+            self, "Slet optagelse",
             "Er du sikker på, at optagelsen skal slettes?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            icon=QMessageBox.Question, buttons=("Ja", "Nej"),
+            default="Nej", escape="Nej",
         )
-        if answer == QMessageBox.Yes:
+        if answer == "Ja":
             self._finish(("delete",))
+
+    # Så længe ventes der på et prøvelyt-mix, der er bedt om at stoppe.
+    # Annulleringen dræber ffmpeg straks, så normalt går der millisekunder.
+    _PREVIEW_WAIT_MS = 5000
 
     def _release_preview(self):
         """Stop afspilningen og vent mixer-tråden ud — en QThread må ikke
         destrueres mens den kører, og filhåndtaget skal slippes, før
-        temp-mappen kan ryddes på Windows."""
+        temp-mappen kan ryddes på Windows.
+
+        Tidligere ventede den blot op til 15 sekunder på, at mixet blev
+        færdigt af sig selv. Et normaliseret mix af en lang sang tager
+        længere, og så blev tråden nedlagt alligevel (proces-abort). Nu
+        annulleres mixet først, og ventetiden er kort.
+        """
+        self._leaving = True
         self._stop_playback()
-        if self._preview_worker is not None and self._preview_worker.isRunning():
-            self._preview_worker.wait(15_000)
+        worker = self._preview_worker
+        if worker is None or not worker.isRunning():
+            return
+        worker.cancel.set()
+        if worker.wait(self._PREVIEW_WAIT_MS):
+            return
+        # Mixet lod sig ikke stoppe. Hellere lade tråden køre færdig for sig
+        # selv end at fryse dialogen eller nedlægge den kørende tråd
+        log.warning("Prøvelyt-mixet stoppede ikke inden for %d ms. "
+                    "Tråden får lov at køre færdig", self._PREVIEW_WAIT_MS)
+        for signal in (worker.done, worker.failed):
+            try:
+                signal.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        worker.setParent(None)
+        _orphaned_workers.add(worker)
+        # Qt sletter tråden i hovedtråden, når den er færdig; først da må
+        # referencen slippes
+        worker.finished.connect(worker.deleteLater)
+        worker.destroyed.connect(lambda: _orphaned_workers.discard(worker))
+        self._preview_worker = None
 
     def _finish(self, action: tuple):
         self._release_preview()
         self.result_action = action
         self.accept()
+
+    def reject(self):
+        """Esc går samme vej som X. Uden dette sprang Esc _release_preview
+        over, og dialogen blev nedlagt med prøvelyt-tråden kørende."""
+        self._release_preview()
+        if self.result_action is None:
+            self.result_action = ("keep",)
+        super().reject()
 
     def closeEvent(self, event):
         self._release_preview()
