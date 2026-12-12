@@ -31,6 +31,31 @@ midt i det hele, siger statuslinjen til med det samme. Appen kan kun køre i
 én instans — endnu et dobbeltklik fronter bare det åbne vindue.
 Fejlsøgning: `%APPDATA%\Sangoptager\app.log`.
 
+**Normalisering:** Ved gem måles stemmen, melodien og hele mixet (EBU R128) i
+ét gennemløb, og mixet får derefter **én fast forstærkning**, så det rammer
+-16 LUFS. Forstærkningen ændres aldrig undervejs i sangen. En limiter (loft
+-1,5 dBFS) sættes kun på, når toppene ellers ville gå over loftet. For en
+optagelse med normalt niveau er resultatet det samme som før.
+
+Til og med v1.16.0 klarede ffmpegs `loudnorm` normaliseringen. Den skifter
+uden besked til en tilstand, der regulerer undervejs, når optagelsen er stille
+og stemmens toppe høje, og så dykkede melodien, hver gang stemmen kom ind. Det
+skete, da mikrofonen blev skruet ned efter klip-advarslen i v1.16.0.
+
+Måletallene skrives i loggen ved hvert gem (`Måling: stemme … LUFS, melodi …
+LUFS (forskel …), mix … LUFS, peak … → gain …`), så et skævt forhold mellem
+stemme og melodi kan ses bagefter. Appen retter endnu ikke selv på forholdet
+mellem de to spor. Det bestemmes af mikrofonens niveau, melodiens lydstyrke og
+lydbalancen: skrues mikrofonen ned, skal balancen flyttes tilsvarende mod
+Stemme.
+
+Stemmen lægges altid midt i lydbilledet (mikrofonens kanaler midles til mono),
+melodien bevares i stereo, og MP3'en er altid stereo 44,1 kHz, uanset hvilken
+mikrofon der er valgt. Er optagelsen tavs eller for kort til at måle, gemmes
+den uden forstærkning i stedet for at fejle, og en næsten tavs optagelse
+løftes højst 24 dB. Fejler ffmpeg, står returkoden og hele fejlteksten i
+`app.log`.
+
 **Niveaumetrene** er inddelt i dB som et studiemeter, ikke i lineær amplitude.
 Bunden ligger ved -60 dBFS, og der er lige langt mellem hver 6 dB hele vejen,
 så en aflæsning betyder det samme uanset hvor på bjælken den står: er stregen
@@ -201,7 +226,7 @@ er nødvendig på hans maskine.
 | Modul | Ansvar |
 |---|---|
 | `sangoptager/audio/capture.py` | Optager mic + WASAPI-loopback til to WAV-filer (PyAudioWPatch på Windows) |
-| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix + limiter → MP3 320k |
+| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix, måling pr. spor, fast gain til -16 LUFS (limiter ved behov) → MP3 320k |
 | `sangoptager/library.py` | Navngivning (inverteret dato), parsing og ID3-retagging — porteret 1:1 fra det gamle script |
 | `sangoptager/ui/` | PySide6-GUI: hovedvindue, gem-dialog, indstillinger |
 | `sangoptager/settings.py` | `config.json` + temp-mappe til rå spor |
