@@ -460,14 +460,31 @@ def test_long_banner_text_wraps_and_never_squeezes_the_balance(
 
 
 def test_long_device_names_never_squeeze_the_balance(window):
-    """Linjen med enhedsnavne ombrydes også. To lange navne må ikke koste
-    lydbalancen dens plads."""
+    """Linjen med enhedsnavne ombrydes også. Designets mindstehøjde regner
+    med én linje, og med Windows' skrifttype var to linjer nok til at klemme
+    lydbalancen i det mindste vindue. Her er navnene lange nok til, at det
+    også sker med testens skrifttype."""
     window.resize(window.minimumWidth(), window.minimumHeight())
     window.device_label.setText(
-        "Mikrofon: Mikrofon (2- USB Audio Device med et meget langt navn)"
-        "  ·  Melodi: Højttalere (Realtek High Definition Audio, bagpanel)")
-    pump(100)
+        "Mikrofon: Mikrofon (2- USB Audio Device med et meget langt navn, "
+        "der fortsætter og fortsætter langt ud over hvad der er rimeligt)"
+        "  ·  Melodi: Højttalere (Realtek High Definition Audio, bagpanel, "
+        "den grønne udgang ved siden af den lyserøde og den blå)")
+    pump(150)
 
     label = window.device_label
     assert label.height() >= label.heightForWidth(label.width())
-    assert window.balance.height() >= window.balance.minimumSizeHint().height()
+    for part in (window.balance, window.mic_meter, window.loop_meter,
+                 window.record_btn, window.timer_label):
+        assert part.height() >= part.minimumSizeHint().height(), part
+
+
+def test_window_can_shrink_again_after_being_tall(window):
+    """Mindstehøjden må ikke hænge fast på det, indholdet krævede, mens
+    vinduet var stort og skalaen høj."""
+    floor = window.minimumHeight()
+    window.resize(window.minimumWidth(), 900)
+    pump(100)
+    window.resize(window.minimumWidth(), floor)
+    pump(100)
+    assert window.height() == floor

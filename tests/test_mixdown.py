@@ -381,21 +381,31 @@ def test_cancel_before_start_raises_without_running(tmp_path):
 
 # ── Fejl fra ffmpeg skal kunne spores ───────────────────────────────────────
 
-def _fake_ffmpeg(tmp_path, stderr_text, code):
-    """Et falsk ffmpeg, der skriver stderr_text og afslutter med code."""
-    script = tmp_path / "ffmpeg"
-    msg = tmp_path / "stderr.txt"
-    msg.write_text(stderr_text)
-    script.write_text(f"#!/bin/sh\ncat '{msg}' >&2\nexit {code}\n")
-    script.chmod(0o755)
-    return str(script)
+_FAKE_FFMPEG = ("import sys\n"
+                "sys.stderr.write(sys.argv[1])\n"
+                "sys.exit(int(sys.argv[2]))\n")
 
 
-needs_posix = pytest.mark.skipif(sys.platform == "win32",
-                                 reason="falsk ffmpeg er et sh-script")
+def _fake_ffmpeg(monkeypatch, stderr_text, code):
+    """Lad mixdown starte et falsk ffmpeg, der skriver stderr_text og afslutter
+    med code.
+
+    Det er en rigtig proces, så pipe-læsningen og returkoden går den ægte vej.
+    Den køres med Python selv i stedet for et sh-script: scriptet kunne ikke
+    køre på Windows, og det er dér, appen og udgivelsens tests kører.
+    """
+    from sangoptager.audio import mixdown as mx
+
+    real_popen = mx.subprocess.Popen
+
+    def popen(cmd, **kwargs):
+        return real_popen([sys.executable, "-c", _FAKE_FFMPEG, stderr_text,
+                           str(code)], **kwargs)
+
+    monkeypatch.setattr(mx, "find_ffmpeg", lambda: "ffmpeg-falsk")
+    monkeypatch.setattr(mx.subprocess, "Popen", popen)
 
 
-@needs_posix
 @pytest.mark.parametrize("normalize", [False, True])
 def test_ffmpeg_failure_with_empty_stderr_says_so(tmp_path, monkeypatch,
                                                   caplog, normalize):
@@ -403,8 +413,7 @@ def test_ffmpeg_failure_with_empty_stderr_says_so(tmp_path, monkeypatch,
     og en tom fejlbesked skal siges tydeligt."""
     from sangoptager.audio import mixdown as mx
 
-    fake = _fake_ffmpeg(tmp_path, "", 3)
-    monkeypatch.setattr(mx, "find_ffmpeg", lambda: fake)
+    _fake_ffmpeg(monkeypatch, "", 3)
     mic = str(tmp_path / "mic.wav")
     _write_sine(mic, 440, 44100)
     with caplog.at_level(logging.INFO, logger="sangoptager"):
@@ -417,13 +426,11 @@ def test_ffmpeg_failure_with_empty_stderr_says_so(tmp_path, monkeypatch,
                for r in caplog.records)
 
 
-@needs_posix
 def test_ffmpeg_failure_logs_whole_stderr(tmp_path, monkeypatch, caplog):
     from sangoptager.audio import mixdown as mx
 
     long_err = "\n".join(f"linje {i}: noget gik galt i filteret" for i in range(80))
-    fake = _fake_ffmpeg(tmp_path, long_err, 1)
-    monkeypatch.setattr(mx, "find_ffmpeg", lambda: fake)
+    _fake_ffmpeg(monkeypatch, long_err, 1)
     mic = str(tmp_path / "mic.wav")
     _write_sine(mic, 440, 44100)
     with caplog.at_level(logging.INFO, logger="sangoptager"):

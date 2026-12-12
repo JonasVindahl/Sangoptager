@@ -9,9 +9,11 @@ import shutil
 import time
 import wave
 
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QRect, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices,
+    QFont,
+    QFontMetrics,
     QGuiApplication,
     QKeySequence,
     QShortcut,
@@ -396,56 +398,90 @@ class MainWindow(QMainWindow):
     # ── Proportional skalering ─────────────────────────────────────────────
 
     _BASE_HEIGHT = 430  # design-højden; skalafaktor = designets højde / denne
-    _MIN_HEIGHT = 380   # designets mindstehøjde, uden opdaterings-banneret
+    _MIN_HEIGHT = 380   # designets mindstehøjde, uden banner og ekstra linjer
+    _MIN_SCALE = 0.9
+    _MAX_SCALE = 1.7
+    _DEVICE_FONT_PX = 11  # enhedsnavnenes skriftstørrelse ved skala 1
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._rescale()
+        self._fit_timer.start()
 
     def eventFilter(self, obj, event):
         if obj is self.centralWidget() and event.type() == QEvent.LayoutRequest:
             self._fit_timer.start()
         return super().eventFilter(obj, event)
 
-    def _banner_height(self) -> int:
-        """Den højde, opdaterings-banneret lægger oven i designet. Teksten
-        ombrydes, så højden regnes ud for den bredde, banneret faktisk har."""
-        if self.update_banner.isHidden():
-            return 0
+    def _extra_height(self) -> int:
+        """Den højde, der kommer oven i designet: opdaterings-banneret og de
+        linjer med enhedsnavne, der ligger ud over den første. Begge dele
+        ombrydes, så højden regnes ud for den bredde, vinduet faktisk har."""
         margins = self._root_layout.contentsMargins()
-        width = (self.centralWidget().width()
-                 - margins.left() - margins.right())
-        height = self.update_banner.heightForWidth(width)
-        if height < 0:
-            height = self.update_banner.sizeHint().height()
-        return height + self._root_layout.spacing()
+        width = max(1, self.centralWidget().width()
+                    - margins.left() - margins.right())
+        extra = 0
+        if not self.update_banner.isHidden():
+            height = self.update_banner.heightForWidth(width)
+            if height < 0:
+                height = self.update_banner.sizeHint().height()
+            extra += height + self._root_layout.spacing()
+        # Enhedsnavnene måles med skriften ved den mindste skala og ikke den
+        # aktuelle. Ellers afhang højden af skalaen, som afhænger af højden,
+        # og vinduet kunne blive ved med at vokse
+        font = QFont(self.device_label.font())
+        font.setPixelSize(round(self._DEVICE_FONT_PX * self._MIN_SCALE))
+        metrics = QFontMetrics(font)
+        area = QRect(0, 0, width, 10_000)
+        text = self.device_label.text()
+        wrapped = metrics.boundingRect(area, Qt.TextWordWrap, text).height()
+        one_line = metrics.boundingRect(area, Qt.TextSingleLine, text).height()
+        extra += max(0, wrapped - one_line)
+        return extra
 
     def _rescale(self):
-        # Banneret hører ikke med til designet: det skal have sin plads oveni.
-        # Ellers voksede skalaen med vinduet, når banneret kom frem, og
-        # indholdet krævede så endnu mere plads, end banneret havde givet
-        design = self.height() - self._banner_height()
-        s = min(1.7, max(0.9, design / self._BASE_HEIGHT))
+        # Banneret og de ekstra linjer hører ikke med til designet: de skal
+        # have deres plads oveni. Ellers voksede skalaen med vinduet, når
+        # banneret kom frem, og indholdet krævede så endnu mere plads, end
+        # banneret havde givet
+        design = self.height() - self._extra_height()
+        s = min(self._MAX_SCALE,
+                max(self._MIN_SCALE, design / self._BASE_HEIGHT))
         if abs(s - self._scale) > 0.03:
             self._scale = s
             self._apply_scale(s)
 
     def _fit_minimum_height(self):
-        """Giv banneret plads oven i designets mindstehøjde.
+        """Hold vinduet højt nok til sit indhold.
 
         Med en fast mindstehøjde tog banneret pladsen fra kortet nederst i
         et lille vindue, og lydbalancen blev klemt sammen til en streg, man
-        ikke kunne læse. Er vinduet lavere end det nye mindstemål, gør Qt
-        det selv højere.
+        ikke kunne læse. Banneret og ekstra linjer med enhedsnavne får derfor
+        deres højde lagt oven i designets.
+
+        Som sikkerhedsnet (en skrifttype, der fylder mere end ventet) hæves
+        mindstehøjden desuden til det, layoutet kræver lige nu. Det krav
+        bruges kun, når vinduet faktisk er for lavt: det vokser med skalaen,
+        og som fast grænse ville det forhindre et stort vindue i at blive
+        lille igen.
+
+        Er vinduet lavere end mindstehøjden, gør Qt det selv højere.
         """
-        self.setMinimumHeight(self._MIN_HEIGHT + self._banner_height())
+        central = self.centralWidget()
+        floor = self._MIN_HEIGHT + self._extra_height()
+        need = (self._root_layout.totalMinimumHeightForWidth(central.width())
+                + self.height() - central.height())
+        if need > self.height():
+            floor = max(floor, need)
+        self.setMinimumHeight(floor)
         self._rescale()
 
     def _apply_scale(self, s: float):
         """Skalér typografi, metre og luft, så appens proportioner holder."""
         self._title_label.setStyleSheet(f"font-size: {round(16 * s)}px;")
         self.version_label.setStyleSheet(f"font-size: {round(11 * s)}px;")
-        self.device_label.setStyleSheet(f"font-size: {round(11 * s)}px;")
+        self.device_label.setStyleSheet(
+            f"font-size: {round(self._DEVICE_FONT_PX * s)}px;")
         self.timer_label.setStyleSheet(f"font-size: {round(40 * s)}px;")
         self.mic_meter.set_scale(s)
         self.loop_meter.set_scale(s)
