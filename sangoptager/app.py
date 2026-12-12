@@ -15,6 +15,14 @@ from .ui.theme import apply_theme
 
 
 def main() -> int:
+    # Samme flag som i run.py, for indgangen `sangoptager` fra pip-
+    # installationen. Skal ske før setup_logging (skriver app.log) og før
+    # enkelt-instans-vagten (ville lukke stille, hvis appen allerede kører).
+    from .selftest import FLAG, main_from_argv
+
+    if FLAG in sys.argv:
+        return main_from_argv(sys.argv)
+
     setup_logging()
     log.info("Sangoptager v%s starter (%s)", __version__, sys.platform)
     app = QApplication(sys.argv)

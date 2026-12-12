@@ -149,8 +149,12 @@ def test_filter_applies_balance_gains():
     assert "volume=1.2000" in filt
 
 
-def test_filter_single_input_is_just_finisher():
-    assert build_filter(1.0, 1.0, False, two_inputs=False) == "alimiter=limit=0.97"
+def test_filter_single_input_has_no_mix_and_no_delay():
+    """Ét spor: kun kanalformat og limiter. Limiteren må hverken løfte
+    niveauet (level=0) eller forsinke lyden (latency=1)."""
+    filt = build_filter(1.0, 1.0, False, two_inputs=False)
+    assert "amix" not in filt and "adelay" not in filt
+    assert filt.endswith("alimiter=limit=0.970000:level=0:latency=1")
 
 
 def test_mix_takes_no_offset_parameter():

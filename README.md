@@ -31,6 +31,53 @@ midt i det hele, siger statuslinjen til med det samme. Appen kan kun køre i
 én instans — endnu et dobbeltklik fronter bare det åbne vindue.
 Fejlsøgning: `%APPDATA%\Sangoptager\app.log`.
 
+**En optagelse går ikke tabt:** Fra Stop og til sangen ligger i sync-mappen,
+er der ingen vej, hvor optagelsen forsvinder af sig selv.
+
+- Fejler gemmet, uanset årsag, bliver optagelsen liggende, knappen bliver gul
+  ("Gem eller slet optagelsen"), og en kopi af de rå spor lægges i arkivet i
+  en mappe mærket `IKKE GEMT`. De kopier ryddes aldrig automatisk.
+- Lukkes vinduet midt i en optagelse, stoppes den først, og gem-dialogen
+  kommer frem. Lukkes det, mens der gemmes, gør gemmet sig færdigt, og vinduet
+  lukker selv bagefter.
+- Lukkes gem-dialogen med X eller Esc, mens prøvelyt bliver lavet, afbrydes
+  prøvelyttet, og optagelsen venter stadig på Gem eller Slet.
+- Dialogen om en ikke-gemt optagelse fra sidst har knapperne **Gendan** og
+  **Slet**. Esc og X sletter ikke noget: optagelsen bliver liggende, og
+  knappen spørger igen.
+- Kan optagelsen ikke starte (lydkortet svarer ikke), ryddes det halve forsøg
+  op, og næste tryk på Optag begynder forfra.
+- To tryk på Optag/Stop inden for 0,4 sekund tæller som ét, og en holdt
+  mellemrumstast gentager ikke. Tidligere kunne et dobbelttryk starte og
+  stoppe en optagelse på under et sekund.
+- Lydbalancen i hovedvinduet flytter sig ikke med musehjulet eller
+  Home/End/PgUp/PgDn, så den ikke ændres ved et uheld, mens der scrolles.
+
+**Normalisering:** Ved gem måles stemmen, melodien og hele mixet (EBU R128) i
+ét gennemløb, og mixet får derefter **én fast forstærkning**, så det rammer
+-16 LUFS. Forstærkningen ændres aldrig undervejs i sangen. En limiter (loft
+-1,5 dBFS) sættes kun på, når toppene ellers ville gå over loftet. For en
+optagelse med normalt niveau er resultatet det samme som før.
+
+Til og med v1.16.0 klarede ffmpegs `loudnorm` normaliseringen. Den skifter
+uden besked til en tilstand, der regulerer undervejs, når optagelsen er stille
+og stemmens toppe høje, og så dykkede melodien, hver gang stemmen kom ind. Det
+skete, da mikrofonen blev skruet ned efter klip-advarslen i v1.16.0.
+
+Måletallene skrives i loggen ved hvert gem (`Måling: stemme … LUFS, melodi …
+LUFS (forskel …), mix … LUFS, peak … → gain …`), så et skævt forhold mellem
+stemme og melodi kan ses bagefter. Appen retter endnu ikke selv på forholdet
+mellem de to spor. Det bestemmes af mikrofonens niveau, melodiens lydstyrke og
+lydbalancen: skrues mikrofonen ned, skal balancen flyttes tilsvarende mod
+Stemme.
+
+Stemmen lægges altid midt i lydbilledet (mikrofonens kanaler midles til mono),
+melodien bevares i stereo, og MP3'en er altid stereo 44,1 kHz, uanset hvilken
+mikrofon der er valgt. Er optagelsen tavs eller for kort til at måle, gemmes
+den uden forstærkning i stedet for at fejle, og en næsten tavs optagelse
+løftes højst 24 dB. Fejler ffmpeg, står returkoden og hele fejlteksten i
+`app.log`.
+
 **Niveaumetrene** er inddelt i dB som et studiemeter, ikke i lineær amplitude.
 Bunden ligger ved -60 dBFS, og der er lige langt mellem hver 6 dB hele vejen,
 så en aflæsning betyder det samme uanset hvor på bjælken den står: er stregen
@@ -48,7 +95,11 @@ og teksten **KLIP** i stedet for dB-tallet. Først dér er lyden reelt
 forvrænget, og hverken lydbalancen eller normaliseringen kan rette op på det
 bagefter. Klipper stemmen i mere end et sekund i alt, siger gem-dialogen til
 med råd om at synge længere fra mikrofonen eller skrue ned for mikrofonens
-niveau i Windows.
+niveau i Windows. Fra v1.17.0 siger advarslen også, at stemmen så bliver
+lavere i forhold til melodien, og at lydbalancen skal flyttes mod Stemme og
+forholdet høres med Lyt, før der gemmes. Det råd manglede i v1.16.0: dér blev
+mikrofonen skruet ned, balancen blev stående, og sangen blev gemt med stemmen
+for lavt.
 
 **Synkronisering:** Melodisporet skal dække nøjagtig samme tidsrum som
 mikrofonen — fra Optag til Stop. Det kræver to modtræk, fordi WASAPI-loopback
@@ -79,6 +130,26 @@ skæv optagelse kan re-mixes i stedet for at skulle synges om.
 **Selv-opdatering:** Appen tjekker GitHub Releases ved opstart. Er der en ny
 version, vises et banner med "Opdatér nu" — appen downloader, verificerer
 zippens SHA256 mod releasens `.sha256`-fil, udskifter sig selv og genstarter.
+Mangler `.sha256`-filen i releasen, installeres der ikke, og banneret viser
+"Hent manuelt" i stedet for en knap, der kun kan fejle.
+
+Appen genstarter aldrig midt i noget. Er der trykket Optag, mens opdateringen
+blev hentet, venter installationen: banneret siger, at den nye version er
+hentet, og knappen "Installér nu" bliver først aktiv, når optagelsen er gemt
+eller slettet. Kan den nye version ikke startes efter udskiftningen, skifter
+banneret til "Hent manuelt" i stedet for at blive stående på "Genstarter…".
+Bannerets tekst ombrydes, og vinduet giver banneret plads, så det ikke klemmer
+lydbalancen sammen i et lille vindue. Det samme gælder enhedsnavne, der er så
+lange, at de fylder flere linjer.
+
+Tjek og download går over HTTPS med **Windows' egen certifikatkontrol** (pakken
+`truststore`), den samme som browseren bruger. Pythons indbyggede kontrol
+kender kun de rodcertifikater, der tilfældigvis allerede ligger i Windows'
+lager, og hos brugeren fejlede hvert andet tjek derfor med "unable to get
+issuer certificate", uden at det kunne ses andre steder end i loggen. Virker
+Windows' kontrol ikke, prøves de rodcertifikater appen selv har med
+(`certifi`) og til sidst Pythons egen. Certifikatkontrollen slås aldrig fra,
+og loggen siger hvilken vej der virkede.
 
 Den installerede version står i **øverste venstre hjørne** ved siden af navnet,
 så man altid kan se, om en opdatering rent faktisk er slået igennem. Vil man
@@ -86,7 +157,8 @@ ikke vente på næste opstart, ligger der et **"Søg nu"** under ⚙ →
 *Opdatering*, som svarer med det samme — også når alt er opdateret. Skete
 udskiftningen ikke — updateren fejlede i tavshed — opdager appen det ved næste
 opstart og skifter banneret ud med "Hent manuelt", der åbner download-siden,
-i stedet for at tilbyde den samme opdatering igen og igen.
+i stedet for at tilbyde den samme opdatering igen og igen. Banneret kommer
+ved hver opstart, indtil den nye version faktisk kører.
 
 Opdateringen rammer **den mappe appen faktisk kører fra** (`sys.executable`),
 ikke en hardkodet sti — så en genvej på skrivebordet peger på samme exe
@@ -102,6 +174,11 @@ fremmede processer. Filer i brug kan ikke overskrives, men de kan omdøbes:
 den gamle udgave flyttes til `.gammel` og ryddes ved næste opstart. Fejler
 noget undervejs, rulles alt tilbage, så installationen aldrig efterlades
 halvfærdig, og appen kører videre som før.
+
+Oprydningen sletter kun de filer, udskiftningen selv har flyttet til side. De
+skrives i `opdatering_udskiftede_filer.json` i programmappen, før noget røres.
+Andre filer, der tilfældigvis har `.gammel` i navnet, bliver liggende, og en
+sikkerhedskopi slettes ikke, hvis originalen mangler.
 
 Indstillinger (⚙): valg af **mikrofon** og **melodikilde** (hvilken højttaler
 melodien afspilles på), sync-mappe, kunstnernavn og manuelt opdaterings-tjek. Gemmes i
@@ -139,8 +216,27 @@ ffmpeg hentes og bundles, og den færdige app uploades som artifact
 Zippen indeholder ALT — Python, Qt, lydbiblioteker og ffmpeg — så på
 mål-PC'en er det bare: pak ud → dobbeltklik `Sangoptager.exe`.
 
-Tag en version (fx `git tag v1.0.0 && git push --tags`) for at få en
-GitHub Release med en færdig `Sangoptager-windows.zip`.
+Før noget udgives, starter workflow'en den byggede exe med `--selvtest`. Den
+importerer alle appens moduler, finder den bundlede ffmpeg, mixer to korte
+toner til en MP3, tagger og læser den igen, opretter appens dialoger uden at
+vise dem og bygger de SSL-kontekster updateren bruger. Hvert trin skrives som
+en linje i kørslens log. Fejler ét, stopper kørslen, og intet udgives. Testene
+i `tests/` kører mod kildekoden og kan ikke opdage, at PyInstaller har glemt
+et modul eller en datafil; det kan selvtesten.
+
+**En udgivelse** laves ved at bumpe `__version__` i `sangoptager/__init__.py`
+og merge til `main`. Workflow'en opretter selv tag, release,
+`Sangoptager-windows.zip` og `.sha256`-filen. Lav ikke tags i hånden: finder
+workflow'en et `v…`-tag uden et release, stopper den. Reglerne står i
+`CLAUDE.md`.
+
+**Et prøvebyg uden udgivelse:** Actions-fanen → "Byg Windows-app" →
+*Run workflow* → vælg grenen. Det bygger og selvtester grenen på Windows og
+lægger zippen som artifact, men rører hverken tags eller releases.
+
+Pull requests får desuden testene kørt på Linux (`.github/workflows/test.yml`).
+Python og pakkerne i bygget er låst i `constraints-build.txt`, så et merge
+ikke af sig selv trækker en ny Qt eller PyInstaller med ud til brugeren.
 
 Bemærk: Første gang appen startes, kan Windows SmartScreen advare, fordi
 exe'en ikke er kodesigneret — vælg "Flere oplysninger" → "Kør alligevel".
@@ -166,7 +262,7 @@ er nødvendig på hans maskine.
 | Modul | Ansvar |
 |---|---|
 | `sangoptager/audio/capture.py` | Optager mic + WASAPI-loopback til to WAV-filer (PyAudioWPatch på Windows) |
-| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix + limiter → MP3 320k |
+| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix, måling pr. spor, fast gain til -16 LUFS (limiter ved behov) → MP3 320k |
 | `sangoptager/library.py` | Navngivning (inverteret dato), parsing og ID3-retagging — porteret 1:1 fra det gamle script |
 | `sangoptager/ui/` | PySide6-GUI: hovedvindue, gem-dialog, indstillinger |
 | `sangoptager/settings.py` | `config.json` + temp-mappe til rå spor |

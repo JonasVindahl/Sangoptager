@@ -21,9 +21,11 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -54,7 +56,7 @@ class UpdateInfo:
     tag: str
     url: str
     size: int
-    sha256_url: str | None = None  # checksum-asset; None på ældre releases
+    sha256_url: str | None = None  # checksum-asset; uden den installeres ikke
 
 
 def install_dir() -> str:
@@ -73,6 +75,14 @@ def can_self_update() -> bool:
 # ryddes op ved næste opstart.
 BACKUP_SUFFIX = ".gammel"
 
+# Liste over de filer, udskiftningen omdøber, så oprydningen ved næste
+# opstart kun sletter dem. Før slettede den enhver fil med ".gammel" i navnet,
+# også brugerens egne. Den ligger i installationsmappen frem for
+# konfigurationsmappen: stierne er relative, så den følger med, hvis mappen
+# flyttes, to installationer på samme PC kan ikke rydde i hinanden, og det er
+# den mappe, udskiftningen alligevel skal kunne skrive i.
+SWAP_MANIFEST_NAME = "opdatering_udskiftede_filer.json"
+
 
 def swap_in_new_version(new_dir: str, target_dir: str) -> int:
     """Udskift filerne i target_dir med dem fra new_dir. Returnerer antal filer.
@@ -88,6 +98,9 @@ def swap_in_new_version(new_dir: str, target_dir: str) -> int:
     plads. Fejler noget undervejs, rulles alt tilbage, så installationen ikke
     efterlades halvfærdig.
     """
+    # Skrives før der røres noget, så listen findes, selv hvis processen dør
+    # midt i udskiftningen. Fejler det, er intet ændret endnu.
+    _record_swap_plan(new_dir, target_dir)
     renamed: list[tuple[str, str]] = []   # (original, backup)
     created: list[str] = []
     count = 0
@@ -144,19 +157,141 @@ def _roll_back(renamed: list[tuple[str, str]], created: list[str]) -> None:
     log.warning("Opdatering rullet tilbage — appen kører videre som før")
 
 
-def cleanup_old_versions(target_dir: str | None = None) -> int:
-    """Fjern efterladte .gammel-filer fra sidste opdatering. Kaldes ved opstart,
-    hvor de gamle filer ikke længere er i brug og derfor kan slettes."""
-    target = target_dir or install_dir()
+def _manifest_path(target_dir: str) -> str:
+    return os.path.join(target_dir, SWAP_MANIFEST_NAME)
+
+
+def _read_manifest(target_dir: str) -> list[str]:
+    try:
+        with open(_manifest_path(target_dir), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    files = data.get("filer") if isinstance(data, dict) else None
+    return [f for f in files if isinstance(f, str)] if isinstance(files, list) else []
+
+
+def _write_manifest(target_dir: str, files: list[str]) -> None:
+    path = _manifest_path(target_dir)
+    if not files:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"filer": sorted(set(files))}, fh, ensure_ascii=False,
+                  indent=1)
+
+
+def _record_swap_plan(new_dir: str, target_dir: str) -> None:
+    """Notér hvilke filer udskiftningen vil omdøbe (dem der findes i begge).
+
+    Lægges oven i et eventuelt ældre manifest, så rester, der ikke kunne
+    slettes sidst, stadig bliver ryddet senere.
+    """
+    files = set(_read_manifest(target_dir))
+    for root, _dirs, names in os.walk(new_dir):
+        for name in names:
+            rel = os.path.relpath(os.path.join(root, name), new_dir)
+            if os.path.exists(os.path.join(target_dir, rel)):
+                files.add(rel)
+    _write_manifest(target_dir, list(files))
+
+
+def _backups_of(original: str) -> list[str]:
+    """De sikkerhedskopier _free_backup_path kan have lavet af en fil:
+    'navn.gammel' og 'navn.gammel2', 'navn.gammel3' osv."""
+    folder, base = os.path.split(original)
+    pattern = re.compile(re.escape(base + BACKUP_SUFFIX) + r"\d*")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in names if pattern.fullmatch(n)]
+
+
+def _just_updated() -> bool:
+    """Er dette en opstart lige efter en opdatering, der slog igennem?
+
+    Markøren læses uden at blive fjernet; det sørger take_pending_update for.
+    """
+    try:
+        with open(_pending_marker_path(), encoding="utf-8") as fh:
+            marker = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return (isinstance(marker, dict) and bool(marker.get("tag"))
+            and update_took_effect(marker, __version__))
+
+
+def _cleanup_without_manifest(target: str) -> int:
+    """Overgang fra versioner før manifestet (til og med v1.16.0).
+
+    De skrev ingen liste, men udskiftningen har altid virket ens: hver fil,
+    der blev erstattet, fik sin gamle udgave lagt ved siden af som
+    'navn.gammel' (eller 'navn.gammelN'). Derfor slettes kun en sådan fil,
+    når originalen 'navn' ligger i samme mappe. Det er langt snævrere end den
+    gamle regel (alt med ".gammel" i navnet), og uden overgangen ville
+    omkring 250 filer blive liggende på disken til næste opdatering.
+    """
+    pattern = re.compile(r"(.+)" + re.escape(BACKUP_SUFFIX) + r"\d*")
     removed = 0
-    for root, _dirs, files in os.walk(target):
-        for name in files:
-            if BACKUP_SUFFIX in name:
-                try:
-                    os.remove(os.path.join(root, name))
-                    removed += 1
-                except OSError:
-                    pass
+    for folder, _dirs, names in os.walk(target):
+        present = set(names)
+        for name in names:
+            match = pattern.fullmatch(name)
+            if match is None or match.group(1) not in present:
+                continue
+            try:
+                os.remove(os.path.join(folder, name))
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def cleanup_old_versions(target_dir: str | None = None) -> int:
+    """Fjern sikkerhedskopierne fra sidste opdatering. Kaldes ved opstart,
+    hvor de gamle filer ikke længere er i brug og derfor kan slettes.
+
+    Kun filer, som udskiftningen selv har skrevet i manifestet, røres.
+    Findes manifestet ikke, slettes intet, bortset fra ved første opstart
+    efter en opdatering, som en version uden manifest udførte (se
+    _cleanup_without_manifest).
+    """
+    target = target_dir or install_dir()
+    if not os.path.exists(_manifest_path(target)):
+        removed = (_cleanup_without_manifest(target)
+                   if _just_updated() else 0)
+        if removed:
+            log.info("Ryddet %d fil(er) fra forrige version", removed)
+        return removed
+    root = os.path.realpath(target)
+    removed = 0
+    remaining: list[str] = []
+    for rel in _read_manifest(target):
+        original = os.path.realpath(os.path.join(target, rel))
+        # Et manifest må aldrig kunne pege uden for installationsmappen
+        if os.path.commonpath([root, original]) != root or original == root:
+            continue
+        backups = _backups_of(original)
+        if backups and not os.path.isfile(original):
+            # Originalen mangler (fx en tilbagerulning, der ikke lykkedes
+            # helt). Så er kopien den eneste udgave af filen og bliver
+            # liggende, til en senere opdatering har lagt originalen igen.
+            remaining.append(rel)
+            continue
+        for backup in backups:
+            try:
+                os.remove(backup)
+                removed += 1
+            except OSError:
+                remaining.append(rel)
+    try:
+        _write_manifest(target, remaining)
+    except OSError as exc:
+        log.warning("Kunne ikke opdatere listen over gamle filer: %s", exc)
     if removed:
         log.info("Ryddet %d fil(er) fra forrige version", removed)
     return removed
@@ -180,6 +315,109 @@ def install_dir_writable() -> bool:
         return False
 
 
+
+# ── HTTPS ────────────────────────────────────────────────────────────────────
+#
+# Brugerens app.log viste, at hvert andet opdateringstjek fejlede med
+# "CERTIFICATE_VERIFY_FAILED: unable to get issuer certificate". Pythons
+# standardkontekst kender på Windows kun de rodcertifikater, der allerede
+# ligger i Windows' lager, og henter ikke selv manglende mellemcertifikater
+# eller rødder. Derfor prøves flere veje i rækkefølge. Ingen af dem slår
+# certifikatkontrollen fra; de er blot forskellige kilder til tillid.
+
+def _truststore_context() -> ssl.SSLContext:
+    """Windows' egen certifikatkontrol (samme som browseren), via truststore.
+    Den kan selv hente manglende mellemcertifikater og opdatere rødder."""
+    import truststore
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
+def _certifi_context() -> ssl.SSLContext:
+    """Mozillas rodcertifikater, som certifi har med i appen. Uafhængig af,
+    hvad der tilfældigvis ligger i Windows' lager."""
+    import certifi
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def _default_context() -> ssl.SSLContext:
+    """Pythons standardkontekst, det appen brugte før."""
+    return ssl.create_default_context()
+
+
+# (navn, fabrik, beskrivelse til loggen) i den rækkefølge de prøves
+_SSL_ROUTES = (
+    ("truststore", _truststore_context, "Windows' certifikatlager (truststore)"),
+    ("certifi", _certifi_context, "certifis rodcertifikater"),
+    ("standard", _default_context, "Pythons standardkontekst"),
+)
+
+
+def build_ssl_context(route: str) -> ssl.SSLContext:
+    """Byg SSL-konteksten for én af vejene. Fælles for alle netværkskald.
+
+    Kontrollen tjekkes her til sidst, så en fremtidig ændring ikke ved et
+    uheld kan sende noget ud uden certifikatkontrol.
+    """
+    factory = {name: make for name, make, _ in _SSL_ROUTES}[route]
+    ctx = factory()
+    if ctx.verify_mode != ssl.CERT_REQUIRED or not ctx.check_hostname:
+        raise ssl.SSLError(f"SSL-konteksten '{route}' verificerer ikke")
+    return ctx
+
+
+def _should_try_next_route(exc: BaseException) -> bool:
+    """Skyldes fejlen vejen (certifikater, TLS), eller nettet og serveren?
+
+    Et svar fra serveren (HTTPError) og almindelige netværksfejl er ens for
+    alle veje og kastes straks. TLS-fejl prøves ad næste vej. Det samme gør
+    alt, der ikke er en netværksfejl: truststore er aldrig kørt på brugerens
+    Windows inde i PyInstaller-pakken, og går den i stykker dér på en måde,
+    ingen har forudset, må det ikke lukke for alle fremtidige opdateringer
+    (og dermed også for rettelsen).
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, ssl.SSLError):
+        return True
+    return not isinstance(reason, OSError)
+
+
+def _open_url(req: urllib.request.Request, timeout: float):
+    """urlopen med SSL-kontekster i rækkefølge, til én af dem godkender
+    certifikatet.
+
+    Kun fejl, der kan skyldes vejen selv, får næste vej prøvet (se
+    _should_try_next_route). Er man offline eller timer forbindelsen ud,
+    kastes fejlen med det samme, så det ikke koster tre gange ventetiden.
+    """
+    failures: list[str] = []
+    last_exc: BaseException | None = None
+    for route, _make, label in _SSL_ROUTES:
+        try:
+            ctx = build_ssl_context(route)
+        except Exception as exc:  # fx ImportError, hvis pakken mangler
+            failures.append(f"{label}: kunne ikke bygges ({exc})")
+            continue
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        except Exception as exc:
+            if not _should_try_next_route(exc):
+                raise
+            failures.append(f"{label}: {exc}")
+            last_exc = exc
+            continue
+        if failures:
+            log.info("HTTPS: certifikatet blev godkendt via %s, efter at "
+                     "%s", label, "; ".join(failures))
+        return resp
+    log.warning("HTTPS: ingen af vejene kunne godkende certifikatet: %s",
+                "; ".join(failures))
+    if last_exc is None:
+        raise ssl.SSLError("Ingen SSL-kontekst kunne bygges")
+    raise last_exc
+
+
 def _parse_version(tag: str) -> tuple[int, ...]:
     parts = tag.strip().lstrip("vV").split(".")
     return tuple(int(p) for p in parts)
@@ -196,7 +434,7 @@ def check_for_update(current: str = __version__,
                      timeout: float = 8.0) -> UpdateInfo | None:
     """Returnerer UpdateInfo hvis en nyere version med Windows-zip findes."""
     req = urllib.request.Request(API_LATEST, headers=_HEADERS)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout=timeout) as resp:
         data = json.load(resp)
     tag = data.get("tag_name", "")
     if not is_newer(tag, current):
@@ -228,7 +466,8 @@ def mark_update_pending(tag: str) -> None:
 
     Ved næste opstart afsløres det, om udskiftningen faktisk skete — ellers
     ville en updater, der fejler i tavshed, bare tilbyde den samme opdatering
-    igen og igen.
+    igen og igen. En ældre markør overskrives, så en nyere opdatering, der
+    går igennem, også fjerner advarslen om en tidligere, der ikke gjorde.
     """
     try:
         with open(_pending_marker_path(), "w", encoding="utf-8") as fh:
@@ -238,18 +477,37 @@ def mark_update_pending(tag: str) -> None:
 
 
 def take_pending_update() -> dict | None:
-    """Læs og fjern markøren fra sidste opdateringsforsøg."""
+    """Læs markøren fra sidste opdateringsforsøg.
+
+    Markøren fjernes kun, når den kørende version er nået op på den ventede.
+    Før blev den fjernet ved første læsning, så advarslen og "Hent manuelt"
+    kun kom ved hver anden opstart, mens appen hele tiden kørte den gamle
+    version.
+    """
     path = _pending_marker_path()
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
+    valid = isinstance(data, dict) and bool(data.get("tag"))
+    if not valid or update_took_effect(data, __version__):
+        _remove_marker(path)
+    return data if valid else None
+
+
+def clear_pending_update() -> None:
+    """Fjern markøren uden at vente på, at versionen nås. Bruges, når
+    udskiftningen blev rullet tilbage i samme kørsel: så er der ingen fejlet
+    opdatering at melde ved næste opstart."""
+    _remove_marker(_pending_marker_path())
+
+
+def _remove_marker(path: str) -> None:
     try:
         os.remove(path)
     except OSError:
         pass
-    return data if isinstance(data, dict) and data.get("tag") else None
 
 
 def update_took_effect(marker: dict, current: str = __version__) -> bool:
@@ -331,6 +589,10 @@ class UpdateCheckWorker(QThread):
             self.up_to_date.emit()
 
 
+_NO_CHECKSUM_MSG = ("Releasen har ingen checksum-fil, så opdateringen kan "
+                    "ikke verificeres. Installerer IKKE; hent den manuelt.")
+
+
 class UpdateDownloadWorker(QThread):
     """Downloader og udpakker den nye version. ready → kald apply_update."""
 
@@ -344,13 +606,17 @@ class UpdateDownloadWorker(QThread):
 
     def run(self):
         try:
+            # Uden checksum kan zippen ikke verificeres, og så installeres der
+            # ikke. Afvises før download, så de ~200 MB ikke hentes forgæves.
+            if self._info.sha256_url is None:
+                raise RuntimeError(_NO_CHECKSUM_MSG)
             tmp_root = os.path.join(tempfile.gettempdir(), "sangoptager_update")
             shutil.rmtree(tmp_root, ignore_errors=True)
             os.makedirs(tmp_root)
 
             zip_path = os.path.join(tmp_root, "update.zip")
             req = urllib.request.Request(self._info.url, headers=_HEADERS)
-            with urllib.request.urlopen(req, timeout=60) as resp, \
+            with _open_url(req, timeout=60) as resp, \
                     open(zip_path, "wb") as out:
                 total = self._info.size or int(
                     resp.headers.get("Content-Length") or 0)
@@ -382,12 +648,11 @@ class UpdateDownloadWorker(QThread):
             self.failed.emit(str(exc))
 
     def _verify_checksum(self, zip_path: str) -> None:
-        """Sammenlign zip'en med releasens .sha256-asset (hvis den findes)."""
+        """Sammenlign zip'en med releasens .sha256-asset."""
         if self._info.sha256_url is None:
-            log.info("Release har ingen checksum-fil — springer verifikation over")
-            return
+            raise RuntimeError(_NO_CHECKSUM_MSG)
         req = urllib.request.Request(self._info.sha256_url, headers=_HEADERS)
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with _open_url(req, timeout=30) as resp:
             expected = parse_sha256(resp.read(4096).decode("ascii", "replace"))
         if expected is None:
             raise RuntimeError("Checksum-filen på releasen kunne ikke læses")
