@@ -15,10 +15,20 @@ push til `main` og gør følgende:
 
 1. Kører `pytest tests/ -q`
 2. Bygger exe'en med PyInstaller og bundler ffmpeg
-3. **Aflæser `__version__` fra `sangoptager/__init__.py`**
-4. Findes der ikke allerede et release med tagget `v<version>`, oprettes tag,
+3. Starter den byggede exe med `--selvtest` (`sangoptager/selftest.py`):
+   import af alle moduler, ffmpeg, et mix til MP3, tags, Qt og updaterens
+   SSL-veje. Fejler den, udgives intet
+4. **Aflæser `__version__` fra `sangoptager/__init__.py`**
+5. Findes der ikke allerede et release med tagget `v<version>`, oprettes tag,
    release, `Sangoptager-windows.zip` og `.sha256`-filen som appens
    selv-opdatering verificerer imod
+
+Trin 4 og 5 kører kun ved push til `main`. Et manuelt byg (Actions → "Byg
+Windows-app" → *Run workflow* på en gren) kører trin 1-3 og udgiver aldrig
+noget. Det er måden at prøve Windows-delen på, før der merges.
+
+Python og pakkerne i bygget er låst i `constraints-build.txt`. En opgradering
+er en bevidst ændring af den fil, ikke noget der sker af sig selv ved et merge.
 
 Konsekvensen: **merge til main + en bumpet version = udgivelse til brugeren.**
 Er versionen ikke bumpet, bygger workflow'en stadig, men springer releaset over
@@ -28,13 +38,15 @@ Er versionen ikke bumpet, bygger workflow'en stadig, men springer releaset over
 
 1. **Arbejd på en gren, aldrig direkte på `main`.** Åbn en PR, og lad
    mennesket merge. Merge er udgivelsen — det er ikke agentens beslutning.
-2. **Kør testene lokalt, før du beder om merge.** Workflow'en har *ingen*
-   `pull_request`-trigger; testene kører først efter merge. En PR med røde
-   tests ser grøn ud, indtil den er landet på main.
-3. **Lav aldrig tags eller releases i hånden.** Workflow'en ejer dem. Et
-   håndlavet `v…`-tag får den til at springe releaset over, og så bygges der
-   aldrig en zip til det tag — brugeren får tilbudt en opdatering, der ikke
-   findes.
+2. **Kør testene lokalt, før du beder om merge.** `.github/workflows/test.yml`
+   kører dem også på pull requests, men på Linux. Windows-bygget, optagelsen
+   og selvtesten af exe'en prøves først af `build.yml`, altså efter merge,
+   medmindre nogen har kørt et manuelt prøvebyg på grenen. En grøn PR siger
+   derfor ikke, at exe'en virker.
+3. **Lav aldrig tags eller releases i hånden.** Workflow'en ejer dem. Finder
+   den et `v…`-tag uden et release, eller et release uden zip og `.sha256`,
+   stopper den med en fejl i stedet for at udgive, og så udgives der intet,
+   før nogen har ryddet op i hånden.
 4. **Fejler build eller tests på main, er der ikke udgivet noget** (release-
    trinnet nås aldrig), men koden *er* landet. Ret fejlen og bump igen.
 5. Rør ikke ved `.sha256`-filen eller zip-navnet. `update.py` slår dem op på
@@ -108,7 +120,12 @@ først.
   det er dyrekøbt viden.
 - **Tests:** `python -m pytest tests/ -q`. Kræver `pip install -e '.[dev]'`.
   Uden ffmpeg installeret springes mixdown-testene over — installér det, hvis
-  du rører ved `audio/mixdown.py`, ellers tester du ikke det, du ændrer.
+  du rører ved `audio/mixdown.py`, ellers tester du ikke det, du ændrer. I CI
+  er `SANGOPTAGER_KRAEV_FFMPEG=1` sat, og så fejler de i stedet for at blive
+  sprunget over.
+- **Nyt modul i pakken?** Skriv det i `REQUIRED_MODULES` i
+  `sangoptager/selftest.py`. Det er den liste, selvtesten med sikkerhed
+  importerer i den byggede exe; en test fejler, hvis listen ikke passer.
 - **Optagelse er Windows-only.** `audio/capture.py` har to backends:
   PyAudioWPatch (mikrofon + WASAPI-loopback) på Windows og sounddevice (kun
   mikrofon) til udvikling på macOS/Linux. Ændrer du den ene, så tjek den anden

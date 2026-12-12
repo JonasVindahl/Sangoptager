@@ -1,0 +1,51 @@
+# Låste versioner til CI-bygget (pip install -c constraints-build.txt ...).
+#
+# Hvorfor: en udgivelse lander af sig selv hos brugeren. Uden lås kan et
+# helt almindeligt merge trække en ny PySide6 eller PyInstaller med ind, som
+# ingen har prøvet, og den kommer ud til brugeren sammen med ændringen.
+# Opgradering er en bevidst ændring af denne fil, ikke noget der sker.
+#
+# Kilde: v1.16.0 blev bygget af workflow-kørsel 33024166691 (2026-08-26).
+# Dens log var udløbet (HTTP 410), så versionerne er aflæst af den udgivne
+# Sangoptager-windows.zip, hvor det kunne lade sig gøre:
+#   PySide6/shiboken6  __version__ i den bundlede PySide6 + Qt6Core.dll 6.11.2.0
+#   mutagen            version-tuplen i den bundlede mutagen/__init__
+#   PyAudioWPatch      __version__ i den bundlede pyaudiowpatch/__init__
+#   PyInstaller        bootloaderen i Sangoptager.exe er byte for byte den fra
+#                      pyinstaller 6.22.2 (66 af 68 blokke à 4 KB; resten er
+#                      ikon og versionsressource)
+# Resten bundles ikke (numpy og pytest er udelukket i build.spec) og er
+# rekonstrueret som den nyeste version på PyPI før kørslen startede, dvs.
+# hvad pip ville have valgt den dag. Samme metode giver præcis de aflæste
+# versioner for pakkerne ovenfor, men det er stadig en rekonstruktion.
+
+# Appen (bundles)
+PySide6==6.11.2
+PySide6-Essentials==6.11.2
+PySide6-Addons==6.11.2
+shiboken6==6.11.2
+mutagen==1.48.1
+PyAudioWPatch==0.2.12.8
+# Nye i v1.17.0 (HTTPS i updateren), så de er ikke aflæst af et tidligere
+# byg: de versioner, testene er kørt med
+truststore==0.10.5
+certifi==2026.11.20
+
+# Bygget
+pyinstaller==6.22.2
+# PySide6-hooks ligger her og i pyinstaller selv; de afgør bl.a., hvilke
+# Qt-plugins der kommer med (fx platforms\qoffscreen.dll til selvtesten)
+pyinstaller-hooks-contrib==2026.7
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+packaging==26.3
+setuptools==84.0.0
+
+# Testene (bundles ikke)
+pytest==9.1.1
+pluggy==1.6.0
+iniconfig==2.3.0
+Pygments==2.21.0
+colorama==0.4.6
+numpy==2.5.2

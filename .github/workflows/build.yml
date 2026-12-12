@@ -1,27 +1,49 @@
 name: Byg Windows-app
 
+# Udgivelse sker KUN ved push til main. Et tag-trigger fandtes tidligere, men
+# et håndlavet v-tag ville så starte et byg, der kunne udgive; tags og
+# releases ejes af denne workflow (se CLAUDE.md). workflow_dispatch er til
+# manuelle prøvebyg og udgiver aldrig, heller ikke når den startes på main.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write   # krævet for at kunne oprette releases
 
+# To kørsler på samme gren må ikke udgive oven i hinanden. En igangværende
+# kørsel afbrydes ikke: den kan være midt i at oprette releaset. Bemærk at
+# GitHub kun holder én kørsel i kø pr. gruppe; kommer der flere push, mens én
+# kører, springes de mellemste over, og kun det nyeste bygges.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    runs-on: windows-latest
+    # Låst image i stedet for windows-latest, så runneren ikke skifter under
+    # os. windows-2025 er hvad windows-latest pegede på, da v1.16.0 blev
+    # bygget (kørslens log er udløbet, så det er ikke aflæst derfra).
+    runs-on: windows-2025
+    timeout-minutes: 45
+
+    env:
+      # Mixdown-testene må ikke springes over i stilhed, se tests/conftest.py
+      SANGOPTAGER_KRAEV_FFMPEG: "1"
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          # Låst til den Python, v1.16.0 blev bygget med (python312.dll i
+          # den udgivne zip er 3.12.10, den sidste 3.12 med Windows-binærer)
+          python-version: "3.12.10"
 
       - name: Installér afhængigheder
-        run: pip install -e ".[dev,build]"
+        # Låste versioner, se constraints-build.txt for hvorfor og hvorfra
+        run: pip install -c constraints-build.txt -e ".[dev,build]"
 
       # ffmpeg genbruges mellem kørsler, så en udefrakommende nedetid hos
       # udgiveren ikke kan blokere et release
@@ -95,7 +117,18 @@ jobs:
           resources\ffmpeg.exe -version | Select-Object -First 1
 
       - name: Kør tests
-        run: pytest tests/ -q
+        shell: pwsh
+        env:
+          # UI-testene opretter vinduer og dialoger; de skal tegnes i
+          # hukommelsen og ikke på runnerens skrivebord
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          # Testene kalder "ffmpeg" via PATH, og resources\ er ikke på PATH.
+          # Uden denne linje blev mixdown-testene sprunget over på CI.
+          # Kun for dette trin: den byggede exe skal bruge sin egen ffmpeg.
+          $env:PATH = "$PWD\resources;$env:PATH"
+          pytest tests/ -q
+          if ($LASTEXITCODE -ne 0) { throw "pytest fejlede (returkode $LASTEXITCODE)" }
 
       - name: Generér exe-ikon
         run: python scripts/make_icon.py resources/app.ico
@@ -108,6 +141,53 @@ jobs:
         run: |
           if (-not (Test-Path "dist\Sangoptager\Sangoptager.exe")) { throw "Sangoptager.exe mangler" }
           if (-not (Test-Path "dist\Sangoptager\ffmpeg.exe") -and -not (Test-Path "dist\Sangoptager\_internal\ffmpeg.exe")) { throw "ffmpeg.exe blev ikke bundlet" }
+          # Selvtesten kører Qt med platformen offscreen. Mangler plugin'et,
+          # stopper Qt med en fejlboks i stedet for en returkode
+          if (-not (Test-Path "dist\Sangoptager\_internal\PySide6\plugins\platforms\qoffscreen.dll")) { throw "qoffscreen.dll blev ikke bundlet" }
+
+      # Start den byggede exe og lad den teste sig selv: import af alle
+      # moduler, ffmpeg, mixdown til MP3, tags, Qt, SSL og PyAudioWPatch.
+      # Det er det første sted, PyInstallers udvalg af filer bliver prøvet.
+      - name: Selvtest af den byggede exe
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "selvtest.log"
+          if (Test-Path $log) { Remove-Item $log }
+          $timeoutSec = 120
+          # Fuld sti: med -WorkingDirectory er det uklart, hvad en relativ
+          # sti regnes fra
+          $exe = (Resolve-Path "dist\Sangoptager\Sangoptager.exe").Path
+
+          # Exe'en er vinduesløs (ingen konsol), så den kan ikke køres som en
+          # almindelig kommando: PowerShell ville ikke vente på den.
+          $p = Start-Process -FilePath $exe `
+            -ArgumentList "--selvtest `"$log`"" `
+            -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          # Uden at røre Handle før processen slutter, er ExitCode tom
+          # bagefter (kendt fælde ved Start-Process -PassThru)
+          $null = $p.Handle
+
+          $finished = $p.WaitForExit($timeoutSec * 1000)
+          if (-not $finished) {
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Write-Host "--- selvtest.log (afbrudt) ---"
+            if (Test-Path $log) { Get-Content $log -Encoding utf8 }
+            throw "Selvtesten blev ikke færdig på $timeoutSec sekunder og blev dræbt"
+          }
+          $p.WaitForExit()
+          $code = $p.ExitCode
+
+          Write-Host "--- selvtest.log ---"
+          if (Test-Path $log) { Get-Content $log -Encoding utf8 } else { Write-Host "(ingen logfil)" }
+          Write-Host "--- returkode: $code ---"
+
+          if ($null -eq $code) { throw "Kunne ikke aflæse selvtestens returkode" }
+          if ($code -ne 0) { throw "Selvtesten fejlede med returkode $code" }
+          if (-not (Test-Path $log)) { throw "Selvtesten skrev ingen logfil" }
+          # Sidste værn: returkode 0 uden en OK-linje betyder, at noget andet
+          # end selvtesten svarede
+          $last = Get-Content $log -Encoding utf8 | Select-Object -Last 1
+          if ($last -notlike "RESULTAT OK*") { throw "Selvtestens log slutter ikke med RESULTAT OK: $last" }
 
       - name: Upload som artifact
         uses: actions/upload-artifact@v4
@@ -119,8 +199,12 @@ jobs:
       # Releaset styres af __version__ i koden: bump versionen, push til main,
       # så laver workflow'en tag og release selv. Findes releaset allerede,
       # springes det over, så almindelige main-push ikke rører noget.
+      #
+      # Alle trin herfra og ned kræver push til main. Betingelsen står på
+      # hvert trin for sig, så intet release-trin kan køre uden den.
       - name: Aflæs version
         id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         run: |
           $m = Select-String -Path sangoptager\__init__.py -Pattern '__version__\s*=\s*"([^"]+)"'
@@ -131,20 +215,67 @@ jobs:
 
       - name: Findes releaset allerede?
         id: existing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          gh release view "${{ steps.version.outputs.tag }}" --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
-          $exists = if ($LASTEXITCODE -eq 0) { "true" } else { "false" }
+          # Fejler lukket: kun et klart 404 betyder "findes ikke". Svarer
+          # GitHub noget andet (netværksfejl, rate limit, 5xx), stopper
+          # jobbet. Tidligere blev enhver fejl læst som "findes ikke", og så
+          # kunne et release blive forsøgt oprettet på et forkert grundlag.
+          if (-not $env:TAG) { throw "Ingen version fra forrige trin" }
+          $headers = @{
+            Authorization          = "Bearer $env:GH_TOKEN"
+            Accept                 = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+
+          function Get-GitHubStatus([string]$path) {
+            $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/$path"
+            for ($i = 1; $i -le 3; $i++) {
+              try {
+                $r = Invoke-WebRequest -Uri $url -Headers $headers -SkipHttpErrorCheck -TimeoutSec 30
+                $status = [int]$r.StatusCode
+                if ($status -eq 200 -or $status -eq 404) {
+                  return @{ Status = $status; Body = $r.Content }
+                }
+                Write-Warning "Forsøg ${i}: $url svarede HTTP $status"
+              } catch {
+                Write-Warning "Forsøg ${i}: $url fejlede: $_"
+              }
+              if ($i -lt 3) { Start-Sleep -Seconds (10 * $i) }
+            }
+            throw "Kunne ikke afgøre om $path findes (netværk, rate limit eller serverfejl). Stopper i stedet for at gætte."
+          }
+
+          $release = Get-GitHubStatus "releases/tags/$env:TAG"
+          if ($release.Status -eq 200) {
+            # Et release uden zip eller checksum ville aldrig blive rettet af
+            # sig selv, for næste kørsel springer det jo over
+            $names = @((ConvertFrom-Json $release.Body).assets | ForEach-Object { $_.name })
+            foreach ($want in @("Sangoptager-windows.zip", "Sangoptager-windows.zip.sha256")) {
+              if ($names -notcontains $want) {
+                throw "Releaset $env:TAG findes, men mangler $want. Ret det i hånden, før der udgives mere."
+              }
+            }
+            $exists = "true"
+          } else {
+            # Intet release. Findes tagget alligevel, er det lavet i hånden
+            # (eller et tidligere forsøg døde halvvejs). Så ville releaset
+            # pege på det tag i stedet for denne commit; stop hellere.
+            $ref = Get-GitHubStatus "git/ref/tags/$env:TAG"
+            if ($ref.Status -eq 200) {
+              throw "Tagget $env:TAG findes, men der er intet release til det. Slet tagget eller bump versionen."
+            }
+            $exists = "false"
+          }
           "exists=$exists" | Out-File -Append -Encoding ascii $env:GITHUB_OUTPUT
-          Write-Host "Release findes i forvejen: $exists"
-          # gh returnerer 1 når releaset ikke findes — det er et gyldigt svar
-          # her, ikke en fejl, og må ikke vælte trinnet
-          exit 0
+          Write-Host "Release $env:TAG findes i forvejen: $exists"
 
       - name: Zip til release + checksum
-        if: steps.existing.outputs.exists == 'false'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists == 'false'
         shell: pwsh
         run: |
           Compress-Archive -Path dist\Sangoptager -DestinationPath Sangoptager-windows.zip
@@ -154,7 +285,7 @@ jobs:
           Get-Content Sangoptager-windows.zip.sha256
 
       - name: Opret release
-        if: steps.existing.outputs.exists == 'false'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.existing.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}

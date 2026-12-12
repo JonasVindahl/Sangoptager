@@ -155,8 +155,27 @@ ffmpeg hentes og bundles, og den færdige app uploades som artifact
 Zippen indeholder ALT — Python, Qt, lydbiblioteker og ffmpeg — så på
 mål-PC'en er det bare: pak ud → dobbeltklik `Sangoptager.exe`.
 
-Tag en version (fx `git tag v1.0.0 && git push --tags`) for at få en
-GitHub Release med en færdig `Sangoptager-windows.zip`.
+Før noget udgives, starter workflow'en den byggede exe med `--selvtest`. Den
+importerer alle appens moduler, finder den bundlede ffmpeg, mixer to korte
+toner til en MP3, tagger og læser den igen, opretter appens dialoger uden at
+vise dem og bygger de SSL-kontekster updateren bruger. Hvert trin skrives som
+en linje i kørslens log. Fejler ét, stopper kørslen, og intet udgives. Testene
+i `tests/` kører mod kildekoden og kan ikke opdage, at PyInstaller har glemt
+et modul eller en datafil; det kan selvtesten.
+
+**En udgivelse** laves ved at bumpe `__version__` i `sangoptager/__init__.py`
+og merge til `main`. Workflow'en opretter selv tag, release,
+`Sangoptager-windows.zip` og `.sha256`-filen. Lav ikke tags i hånden: finder
+workflow'en et `v…`-tag uden et release, stopper den. Reglerne står i
+`CLAUDE.md`.
+
+**Et prøvebyg uden udgivelse:** Actions-fanen → "Byg Windows-app" →
+*Run workflow* → vælg grenen. Det bygger og selvtester grenen på Windows og
+lægger zippen som artifact, men rører hverken tags eller releases.
+
+Pull requests får desuden testene kørt på Linux (`.github/workflows/test.yml`).
+Python og pakkerne i bygget er låst i `constraints-build.txt`, så et merge
+ikke af sig selv trækker en ny Qt eller PyInstaller med ud til brugeren.
 
 Bemærk: Første gang appen startes, kan Windows SmartScreen advare, fordi
 exe'en ikke er kodesigneret — vælg "Flere oplysninger" → "Kør alligevel".

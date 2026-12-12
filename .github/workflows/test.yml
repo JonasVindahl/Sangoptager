@@ -1,0 +1,49 @@
+name: Tests
+
+# Byggeworkflow'en kører først testene efter merge til main, og dér er merge
+# lig med udgivelse. Denne kører dem på pull requests, så en rød PR ses som
+# rød, før nogen trykker merge. Den bygger og udgiver intet.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    env:
+      # Ingen skærm på runneren; Qt skal tegne i hukommelsen
+      QT_QPA_PLATFORM: offscreen
+      # Mixdown-testene må ikke springes over i stilhed, se tests/conftest.py
+      SANGOPTAGER_KRAEV_FFMPEG: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installér ffmpeg og systembiblioteker til Qt og lyd
+        # PySide6 kan ikke indlæses uden EGL/GL, xkbcommon, dbus og
+        # fontconfig, heller ikke med offscreen. libportaudio2 skal til for
+        # sounddevice (udviklings-backenden), libpulse0 for QtMultimedia.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 \
+            libdbus-1-3 libfontconfig1 libportaudio2 libxcb-cursor0 libpulse0
+
+      - name: Installér afhængigheder
+        # Samme låste versioner som Windows-bygget (constraints-build.txt)
+        run: pip install -c constraints-build.txt -e ".[dev]"
+
+      - name: Kør tests
+        run: pytest tests/ -q
