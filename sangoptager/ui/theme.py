@@ -152,6 +152,22 @@ QPushButton#danger {{
 }}
 QPushButton#danger:hover {{ background: rgba(229, 72, 77, 0.12); border-color: {RED}; }}
 
+QPushButton#autoToggle {{
+    background: transparent;
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+    padding: 1px 9px;
+    color: {SUBTEXT};
+    font-size: 11px;
+}}
+QPushButton#autoToggle:hover {{ border-color: {SUBTEXT}; color: {TEXT}; }}
+QPushButton#autoToggle:checked {{
+    background: rgba(76, 141, 255, 0.16);
+    border-color: {ACCENT};
+    color: {ACCENT};
+}}
+QPushButton#autoToggle:checked:hover {{ background: rgba(76, 141, 255, 0.26); }}
+
 QPushButton#gear {{
     background: transparent;
     border: none;

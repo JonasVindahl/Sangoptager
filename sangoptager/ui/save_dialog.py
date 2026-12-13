@@ -54,23 +54,27 @@ _orphaned_workers: set = set()
 
 
 class _PreviewWorker(QThread):
-    done = Signal(str)
+    # Stien til prøvelyt-filen og mixets måletal (se mixdown's measured)
+    done = Signal(str, object)
     failed = Signal(str)
 
     def __init__(self, result: RecordingResult, balance: float, normalize: bool,
-                 parent=None):
+                 auto: bool, parent=None):
         super().__init__(parent)
         self._result = result
         self._balance = balance
         self._normalize = normalize
+        self._auto = auto
         self.cancel = threading.Event()
 
     def run(self):
         try:
             path = os.path.join(temp_recording_dir(), "preview.mp3")
+            measured: dict = {}
             mixdown(self._result.mic_path, self._result.loop_path, path,
-                    self._balance, self._normalize, cancel=self.cancel)
-            self.done.emit(path)
+                    self._balance, self._normalize, cancel=self.cancel,
+                    measured=measured, auto=self._auto)
+            self.done.emit(path, measured)
         except MixdownCancelled:
             log.info("Prøvelyt-mix afbrudt, fordi dialogen blev lukket")
         except Exception as exc:
@@ -78,11 +82,28 @@ class _PreviewWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def _auto_hint_text(measured: dict) -> str | None:
+    """Hvad auto-balancen gjorde ved prøvelyt-mixet. None, når auto ikke
+    målte noget (slået fra, kun ét spor, eller skyderen helt ude)."""
+    if "auto_shift_db" not in measured:
+        return None
+    shift = measured["auto_shift_db"]
+    if shift is None:
+        return "Auto kunne ikke måle sangen, så balancen følger skyderen."
+    if abs(shift) < 0.05:
+        return "Auto: stemmen lå allerede rigtigt i forhold til melodien."
+    amount = f"{abs(shift):.1f}".replace(".", ",")
+    way = "op" if shift > 0 else "ned"
+    return f"Auto har skruet stemmen {amount} dB {way} i forhold til melodien."
+
+
 class SaveDialog(QDialog):
-    """Returnerer via .result_action: ('save', titel, balance) eller ('delete',)."""
+    """Returnerer via .result_action: ('save', titel, balance, auto) eller
+    ('delete',)."""
 
     def __init__(self, result: RecordingResult, balance: float, normalize: bool,
-                 titles: list[str] | None = None, parent=None):
+                 titles: list[str] | None = None, parent=None,
+                 auto: bool = False):
         super().__init__(parent)
         self.setWindowTitle("Gem optagelse")
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
@@ -94,8 +115,10 @@ class SaveDialog(QDialog):
         self._audio_out = None
         self._preview_worker: _PreviewWorker | None = None
         self._preview_path: str | None = None
-        self._preview_balance: float | None = None
+        # (balance, auto) som prøvelyt-filen blev mixet med
+        self._preview_key: tuple | None = None
         self._leaving = False   # sat, når dialogen er på vej ud
+        self._auto_at_start = auto
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 18, 18, 16)
@@ -127,9 +150,16 @@ class SaveDialog(QDialog):
             self._title_edit.setCompleter(completer)
         layout.addWidget(self._title_edit)
 
-        self._balance = BalanceSlider(balance)
+        self._balance = BalanceSlider(balance, auto=auto)
+        self._balance.autoChanged.connect(self._auto_toggled)
+        # Hvad auto gjorde, vises efter prøvelyt, så man kan høre og se det
+        self._auto_hint = QLabel("")
+        self._auto_hint.setObjectName("hintLabel")
+        self._auto_hint.setWordWrap(True)
+        self._auto_hint.hide()
         if result.loop_path is not None:
             layout.addWidget(self._balance)
+            layout.addWidget(self._auto_hint)
 
         buttons = QHBoxLayout()
         delete_btn = QPushButton("Slet optagelse")
@@ -187,12 +217,21 @@ class SaveDialog(QDialog):
             # spor mod hinanden, så da der blev skruet ned for mikrofonen,
             # blev stemmen tilsvarende lavere i den færdige fil. Advarslen
             # var rigtig, men rådet var kun halvt.
+            #
+            # Med auto-balance (v1.18.0) retter mixet selv forholdet. Så ville
+            # rådet om at flytte skyderen give for meget stemme
+            if self._auto_at_start:
+                advice = ("Auto-balancen lægger stemmen på plads over "
+                          "melodien igen: tryk Lyt for at høre det, før du "
+                          "gemmer.")
+            else:
+                advice = ("Stemmen bliver så lavere i forhold til melodien: "
+                          "flyt lydbalancen mod Stemme, og tryk Lyt for at "
+                          "høre forholdet, før du gemmer.")
             warnings.append(
                 f"Stemmen var så kraftig, at lyden blev forvrænget i "
                 f"{mic.clipped_seconds:.0f} sekunder. Syng lidt længere fra "
-                "mikrofonen, eller skru ned for mikrofonens niveau. Stemmen "
-                "bliver så lavere i forhold til melodien: flyt lydbalancen "
-                "mod Stemme, og tryk Lyt for at høre forholdet, før du gemmer."
+                "mikrofonen, eller skru ned for mikrofonens niveau. " + advice
             )
         if loop is not None and loop.rms_peak < SILENCE_PEAK:
             warnings.append(
@@ -229,34 +268,54 @@ class SaveDialog(QDialog):
             self._stop_playback()
             return
 
-        balance = self._balance.value
-        if self._preview_path and self._preview_balance == balance:
+        key = (self._balance.value, self._balance.auto)
+        if self._preview_path and self._preview_key == key:
             self._play(self._preview_path)
             return
 
         self._listen_btn.setEnabled(False)
         self._listen_btn.setText("…  Mixer")
         self._preview_worker = _PreviewWorker(
-            self._result, balance, self._normalize, self
+            self._result, key[0], self._normalize, key[1], self
         )
-        self._preview_balance = balance
+        self._preview_key = key
         self._preview_worker.done.connect(self._preview_ready)
         self._preview_worker.failed.connect(self._preview_failed)
         self._preview_worker.start()
 
-    def _preview_ready(self, path: str):
+    def _preview_ready(self, path: str, measured: dict):
         if self._leaving:
             return      # mixet blev færdigt lige som dialogen lukkede
         self._preview_path = path
         self._listen_btn.setEnabled(True)
+        self._show_auto_hint(_auto_hint_text(measured))
         self._play(path)
+
+    def _show_auto_hint(self, text: str | None):
+        self._auto_hint.setText(text or "")
+        self._auto_hint.setVisible(bool(text))
+        self._fit_height()
+
+    def _auto_toggled(self, _auto: bool):
+        # Teksten handlede om det forrige mix
+        if not self._auto_hint.isHidden():
+            self._show_auto_hint(None)
+
+    def _fit_height(self):
+        """Kun bredden må trækkes, højden følger indholdet. Med ombrudt tekst
+        afhænger højden af bredden, så den regnes ud fra den aktuelle."""
+        lay = self.layout()
+        lay.activate()
+        height = (lay.totalHeightForWidth(self.width())
+                  if lay.hasHeightForWidth() else self.sizeHint().height())
+        self.setFixedHeight(max(height, self.sizeHint().height()))
 
     def _preview_failed(self, message: str):
         if self._leaving:
             return
         self._listen_btn.setEnabled(True)
         self._listen_btn.setText("▶  Lyt")
-        self._preview_balance = None
+        self._preview_key = None
         show_message(self, "Prøvelyt",
                      "Prøvelyt kunne ikke laves. Du kan stadig gemme sangen.",
                      icon=QMessageBox.Warning, details=message)
@@ -293,7 +352,7 @@ class SaveDialog(QDialog):
                          icon=QMessageBox.Warning)
             self._title_edit.setFocus()
             return
-        self._finish(("save", title, self._balance.value))
+        self._finish(("save", title, self._balance.value, self._balance.auto))
 
     def _on_delete(self):
         answer = show_message(

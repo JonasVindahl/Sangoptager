@@ -34,6 +34,10 @@ class Settings:
     loop_device: str | None = None  # None = standard-højttaler
     window_geometry: str = ""       # QMainWindow.saveGeometry() som hex
     normalize: bool = True          # EBU R128 loudness-normalisering ved gem
+    # Auto-balance: mixet lægger selv stemmen over melodien (se
+    # audio/autobalance.py), og balance er finjustering omkring det. Også
+    # slået til for en config fra før v1.18.0, der ikke har nøglen
+    auto_balance: bool = True
 
     @property
     def path(self) -> str:
@@ -48,7 +52,8 @@ class Settings:
         except (OSError, ValueError):
             return settings
         for key in ("output_dir", "artist", "balance", "mic_device",
-                    "loop_device", "window_geometry", "normalize"):
+                    "loop_device", "window_geometry", "normalize",
+                    "auto_balance"):
             if key in data:
                 setattr(settings, key, data[key])
         settings.balance = min(1.0, max(0.0, float(settings.balance)))

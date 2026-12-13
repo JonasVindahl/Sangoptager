@@ -80,11 +80,12 @@ class SaveWorker(QThread):
 
     def __init__(self, result: RecordingResult, title: str, balance: float,
                  settings: Settings, parent=None, *,
-                 unsaved_copy: str | None = None):
+                 unsaved_copy: str | None = None, auto: bool = False):
         super().__init__(parent)
         self._result = result
         self._title = title
         self._balance = balance
+        self._auto = auto
         self._settings = settings
         # Kopi i arkivet fra et tidligere, fejlet forsøg på at gemme sangen
         self._unsaved_copy = unsaved_copy
@@ -100,7 +101,7 @@ class SaveWorker(QThread):
             measured: dict = {}
             mixdown(self._result.mic_path, self._result.loop_path,
                     tmp_mp3, self._balance, self._settings.normalize,
-                    measured=measured)
+                    measured=measured, auto=self._auto)
 
             dest = unique_path(
                 os.path.join(dest_dir, build_filename(self._title, now)))
@@ -116,6 +117,7 @@ class SaveWorker(QThread):
                 now.strftime("%Y-%m-%d_%H-%M-%S_") + self._title,
                 dict(titel=self._title, destination=dest,
                      balance=self._balance, normalize=self._settings.normalize,
+                     auto=self._auto,
                      udfyldte_huller=loop.gaps.count if loop else 0,
                      udfyldt_sek=round(loop.gaps.seconds, 2) if loop else 0.0,
                      overflows=self._result.overflows,
@@ -126,9 +128,9 @@ class SaveWorker(QThread):
                 # ville kun vildlede
                 shutil.rmtree(self._unsaved_copy, ignore_errors=True)
             _cleanup_temp()
-            log.info("Gemt '%s' → %s (balance=%.2f, normalize=%s)",
+            log.info("Gemt '%s' → %s (balance=%.2f, normalize=%s, auto=%s)",
                      self._title, dest, self._balance,
-                     self._settings.normalize)
+                     self._settings.normalize, self._auto)
             self.done.emit(f"✓ Gemt — {total} sange i {album}")
         except Exception as exc:
             # ALT fanges: en fejl, der slap ud her, efterlod tidligere knappen
@@ -149,7 +151,7 @@ class SaveWorker(QThread):
                 self._result.mic_path, self._result.loop_path,
                 now.strftime("%Y-%m-%d_%H-%M-%S_") + self._title,
                 dict(titel=self._title, fejl=detail, balance=self._balance,
-                     normalize=self._settings.normalize),
+                     normalize=self._settings.normalize, auto=self._auto),
             )
         except Exception:
             log.exception("Kunne ikke kopiere de rå spor til arkivet")
@@ -378,8 +380,10 @@ class MainWindow(QMainWindow):
         card_layout.addWidget(self.mic_meter)
         card_layout.addWidget(self.loop_meter)
 
-        self.balance = BalanceSlider(self.settings.balance, steady=True)
+        self.balance = BalanceSlider(self.settings.balance, steady=True,
+                                     auto=self.settings.auto_balance)
         self.balance.valueChanged.connect(self._balance_changed)
+        self.balance.autoChanged.connect(self._auto_changed)
         card_layout.addWidget(self.balance)
         layout.addWidget(card)
 
@@ -619,6 +623,10 @@ class MainWindow(QMainWindow):
         self.settings.balance = self.balance.value
         self._save_settings()
 
+    def _auto_changed(self, auto: bool):
+        self.settings.auto_balance = auto
+        self._save_settings()
+
     def _save_settings(self):
         """Gem indstillingerne uden at lade en skrivefejl vælte det, der er i
         gang. config.json kan være låst (fx af antivirus); det er ærgerligt,
@@ -775,17 +783,20 @@ class MainWindow(QMainWindow):
             normalize=self.settings.normalize,
             titles=self._titles,
             parent=self,
+            auto=self.settings.auto_balance,
         )
         dialog.exec()
         action = dialog.result_action or ("keep",)
 
         if action[0] == "save":
-            _, title, balance = action
+            _, title, balance, auto = action
             self.settings.balance = balance
+            self.settings.auto_balance = auto
             # Hovedvinduets skyder skal vise den balance, sangen blev gemt med
             self.balance.set_value(balance)
+            self.balance.set_auto(auto)
             self._save_settings()
-            self._save(self.pending, title, balance)
+            self._save(self.pending, title, balance, auto)
             self.pending = None
         elif action[0] == "delete":
             _cleanup_temp()
@@ -803,13 +814,14 @@ class MainWindow(QMainWindow):
 
     # ── Gem i baggrunden ───────────────────────────────────────────────────
 
-    def _save(self, result: RecordingResult, title: str, balance: float):
+    def _save(self, result: RecordingResult, title: str, balance: float,
+              auto: bool):
         self.status.showMessage(f"Gemmer '{title}'…")
         self.record_btn.set_state("busy")
         self._save_busy = True
         self._failed_result = result  # bevares hvis gemmet fejler
         self._worker = SaveWorker(result, title, balance, self.settings, self,
-                                  unsaved_copy=self._unsaved_copy)
+                                  unsaved_copy=self._unsaved_copy, auto=auto)
         self._worker.done.connect(self._save_done)
         self._worker.failed.connect(self._save_failed)
         self._worker.finished.connect(self._save_finished)

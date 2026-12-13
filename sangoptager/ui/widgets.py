@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..audio.autobalance import balance_offset_db
 from . import theme
 
 # ── Beskedbokse ──────────────────────────────────────────────────────────────
@@ -279,21 +280,48 @@ class _SteadySlider(QSlider):
 
 
 class BalanceSlider(QWidget):
-    """'Melodi ── ● ── Stemme' med procent-udlæsning. Værdi 0..1 (1 = stemme).
+    """'Melodi ── ● ── Stemme' med udlæsning og en Auto-knap. Værdi 0..1
+    (1 = stemme).
+
+    Med Auto slået til måler mixet selv, hvor højt der synges i forhold til
+    melodien (audio/autobalance.py), og skyderen er finjustering omkring
+    det: midten er præcis det, auto fandt, og udlæsningen viser i dB, hvor
+    meget skyderen flytter derfra. Uden Auto er udlæsningen som før.
 
     steady=True: skyderen reagerer ikke på musehjul og spring-taster (se
-    _SteadySlider)."""
+    _SteadySlider), og Auto-knappen tager aldrig tastaturfokus, så
+    mellemrum stadig starter og stopper optagelsen."""
 
-    def __init__(self, value: float = 0.5, parent=None, steady: bool = False):
+    def __init__(self, value: float = 0.5, parent=None, steady: bool = False,
+                 auto: bool = False):
         super().__init__(parent)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)
 
         header = QHBoxLayout()
+        header.setSpacing(8)
         title = QLabel("Lydbalance")
         title.setObjectName("meterName")
         header.addWidget(title)
+
+        self._auto_btn = QPushButton("Auto")
+        self._auto_btn.setObjectName("autoToggle")
+        self._auto_btn.setCheckable(True)
+        self._auto_btn.setChecked(auto)
+        self._auto_btn.setCursor(Qt.PointingHandCursor)
+        # TabFocus: et klik flytter ikke fokus fra titelfeltet i gem-dialogen.
+        # autoDefault fra: ellers ville Enter i dialogen slå Auto til og fra
+        # i stedet for at gemme, når knappen havde fokus
+        self._auto_btn.setFocusPolicy(Qt.NoFocus if steady else Qt.TabFocus)
+        self._auto_btn.setAutoDefault(False)
+        self._auto_btn.setToolTip(
+            "Auto: appen måler, hvor højt der synges i forhold til melodien, "
+            "og lægger stemmen tydeligt over melodien. Skyderen finjusterer "
+            "derfra. Slå fra for at styre balancen helt selv."
+        )
+        self._auto_btn.toggled.connect(self._update_label)
+        header.addWidget(self._auto_btn)
         header.addStretch(1)
         self._value_label = QLabel("")
         self._value_label.setObjectName("balanceValue")
@@ -324,15 +352,43 @@ class BalanceSlider(QWidget):
     def set_scale(self, s: float):
         self._title.setStyleSheet(f"font-size: {round(12 * s)}px;")
         self._value_label.setStyleSheet(f"font-size: {round(11 * s)}px;")
+        self._auto_btn.setStyleSheet(f"font-size: {round(11 * s)}px;")
         for side in (self._left, self._right):
             side.setStyleSheet(f"font-size: {round(11 * s)}px;")
 
     def _update_label(self):
         voice = self._slider.value()
-        if voice == 50:
+        if self.auto:
+            self._value_label.setText(self._auto_text(voice))
+        elif voice == 50:
             self._value_label.setText("neutral")
         else:
             self._value_label.setText(f"{100 - voice} · {voice}")
+
+    @staticmethod
+    def _auto_text(voice: int) -> str:
+        # Helt ude er et bevidst valg, som auto ikke rører (apply_shift)
+        if voice <= 0:
+            return "kun melodi"
+        if voice >= 100:
+            return "kun stemme"
+        if voice == 50:
+            return "auto"
+        offset = balance_offset_db(voice / 100.0)
+        side = "stemme" if offset > 0 else "melodi"
+        amount = f"{abs(offset):.1f}".replace(".", ",")
+        return f"auto · {side} {amount} dB op"
+
+    @property
+    def auto(self) -> bool:
+        return self._auto_btn.isChecked()
+
+    def set_auto(self, auto: bool):
+        self._auto_btn.setChecked(auto)
+
+    @property
+    def autoChanged(self):
+        return self._auto_btn.toggled
 
     @property
     def value(self) -> float:

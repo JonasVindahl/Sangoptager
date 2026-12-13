@@ -40,9 +40,9 @@ def _temp_tracks():
                   if f.endswith(".wav"))
 
 
-def _record_and_save(win, title="Testsang", balance=0.5):
+def _record_and_save(win, title="Testsang", balance=0.5, auto=True):
     """Optag → Stop → Gem i (den falske) gem-dialog."""
-    FakeSaveDialog.actions.append(("save", title, balance))
+    FakeSaveDialog.actions.append(("save", title, balance, auto))
     press_record(win)
     assert win.recording
     press_record(win)
@@ -140,7 +140,7 @@ def test_save_finished_without_signal_is_treated_as_failure(window, messages):
     ikke blive stående på "Gemmer…"."""
     window.fake_mix.mode = "block"
     result = make_result(temp_recording_dir())
-    window._save(result, "Sang", 0.5)
+    window._save(result, "Sang", 0.5, True)
     window._worker.done.disconnect()
     window._worker.failed.disconnect()
     window.fake_mix.release.set()
@@ -337,7 +337,7 @@ def test_failed_save_copies_tracks_to_archive(window, messages):
 
     # Gem igen: lykkes det, er kopien "IKKE GEMT" ikke længere sand
     window.fake_mix.mode = "ok"
-    FakeSaveDialog.actions.append(("save", "Min sang", 0.5))
+    FakeSaveDialog.actions.append(("save", "Min sang", 0.5, True))
     press_record(window)
     assert wait_until(lambda: window.record_btn.state == "idle", 5000)
     dirs = _archive_dirs()
@@ -438,6 +438,49 @@ def test_main_slider_follows_balance_saved_in_dialog(window):
     _record_and_save(window, "Sang", 0.73)
     assert window.balance.value == 0.73
     assert window.settings.balance == 0.73
+
+
+# ── L: Auto-balance ────────────────────────────────────────────────────────
+
+
+def test_auto_is_on_for_a_new_user_and_reaches_the_dialog(window):
+    assert window.settings.auto_balance is True
+    assert window.balance.auto is True
+    press_record(window)
+    press_record(window)
+    assert FakeSaveDialog.opened[-1].auto is True
+
+
+def test_main_auto_button_is_remembered(window):
+    window.balance._auto_btn.click()
+    assert window.settings.auto_balance is False
+    assert Settings.load().auto_balance is False
+    window.balance._auto_btn.click()
+    assert Settings.load().auto_balance is True
+
+
+def test_auto_choice_from_dialog_is_used_for_the_mix_and_kept(window):
+    _record_and_save(window, "Uden auto", auto=False)
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    assert window.fake_mix.auto is False
+    assert window.settings.auto_balance is False
+    assert window.balance.auto is False          # hovedvinduet følger med
+    assert Settings.load().auto_balance is False
+    with open(os.path.join(raw_archive_dir(), _archive_dirs()[0], "info.json"),
+              encoding="utf-8") as fh:
+        assert json.load(fh)["auto"] is False
+
+    _record_and_save(window, "Med auto", auto=True)
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    assert window.fake_mix.auto is True
+
+
+def test_auto_change_survives_failing_settings_save(window, monkeypatch):
+    monkeypatch.setattr(Settings, "save", _failing_save)
+    window.balance._auto_btn.click()   # må ikke kaste
+    assert window.settings.auto_balance is False
 
 
 def test_long_banner_text_wraps_and_never_squeezes_the_balance(

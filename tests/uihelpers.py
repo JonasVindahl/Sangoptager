@@ -144,9 +144,11 @@ class FakeSaveDialog:
     actions: list = []
     opened: list = []
 
-    def __init__(self, result, balance, normalize, titles=None, parent=None):
+    def __init__(self, result, balance, normalize, titles=None, parent=None,
+                 auto=False):
         self.result = result
         self.balance = balance
+        self.auto = auto
         self.result_action = None
         FakeSaveDialog.opened.append(self)
 
@@ -166,10 +168,12 @@ class FakeMix:
         self.started = threading.Event()
         self.measured = {"input_i": "-21.3", "target_offset": "0.4"}
         self.calls = 0
+        self.auto = None
 
     def __call__(self, mic, loop, out_mp3, balance=0.5, normalize=True,
-                 cancel=None, measured=None):
+                 cancel=None, measured=None, auto=False):
         self.calls += 1
+        self.auto = auto
         self.started.set()
         if self.mode == "block":
             self.release.wait(20)

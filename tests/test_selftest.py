@@ -59,7 +59,8 @@ def test_passes_from_source_and_writes_one_line_per_step(tmp_path, isolated_home
     assert lines[-1].startswith("RESULTAT OK")
     for step in ("modulliste", "import sangoptager.ui.main_window",
                  "import PySide6.QtMultimedia", "version", "ffmpeg",
-                 "mixdown til MP3", "ID3-tags", "QApplication", "tema",
+                 "mixdown til MP3", "ID3-tags", "auto-balance",
+                 "QApplication", "tema",
                  "widgets", "SSL truststore", "SSL certifi",
                  "SSL standard"):
         assert any(line.startswith(f"OK     {step}") for line in lines), step
