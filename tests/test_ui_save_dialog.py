@@ -207,6 +207,33 @@ def test_no_hint_when_auto_was_not_measured(dialog):
     assert dialog._auto_hint.isHidden()
 
 
+def test_hint_only_shows_for_the_mix_that_was_heard(dialog):
+    """Teksten hører til det mix, man hørte. Flyttes skyderen, forsvinder
+    den, og den kommer igen, når skyderen står, som da der blev mixet."""
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    assert not dialog._auto_hint.isHidden()
+    dialog._balance.set_value(0.0)          # kun melodi: auto gør intet
+    assert dialog._auto_hint.isHidden()
+    dialog._balance.set_value(0.5)
+    assert not dialog._auto_hint.isHidden()
+
+
+def test_hint_returns_when_cached_mix_is_replayed(dialog):
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    dialog._balance.set_auto(False)
+    dialog._balance.set_auto(True)
+    dialog._on_listen()                     # samme mix: ingen ny mixning
+    assert dialog.mix.calls == 1
+    assert "8,1 dB ned" in dialog._auto_hint.text()
+    assert not dialog._auto_hint.isHidden()
+
+
 def test_toggling_auto_after_preview_mixes_again_and_hides_old_hint(dialog):
     dialog._balance.set_auto(True)
     dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}

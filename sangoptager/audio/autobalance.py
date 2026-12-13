@@ -13,7 +13,8 @@ ikke: et langt instrumentalt intro eller outro trækker melodiens tal op, og
 så ville stemmen blive skruet for meget op. I stedet bruges den momentane
 lydstyrke (400 ms-blokke hver 100 ms, ebur128 framelog) for begge spor. De
 blokke, hvor stemmesporet er over sin egen relative gate (BS.1770: 10 LU
-under gennemsnittet af blokkene over -70 LUFS), regnes som sang.
+under gennemsnittet af blokkene over -70 LUFS), regnes som sang, og
+forholdet regnes over de sungne blokke, hvor melodien også spiller.
 
 Stemmen måles, som den lægges i mixet: midlet til mono og lagt med fuld
 styrke i begge kanaler. Det måler 3 dB højere end den samme stemme i mono,
@@ -33,9 +34,13 @@ from typing import Iterable, Sequence
 
 # Stemmen så mange LU over melodien i de sungne afsnit. Fundet ved lytning
 TARGET_LU = 6.0
-# Største flytning. På de ni optagelser skulle der højst flyttes godt 8 dB. Er
-# forskellen langt større, er der snarere noget galt med et af sporene
-# (forkert kilde, slukket mikrofon), og så må auto ikke gøre det værre
+# Største flytning. På de ni optagelser skulle der højst flyttes godt 8 dB.
+# Ved en større forskel flyttes der kun så meget. Er melodien bare skruet
+# langt ned i Windows, kommer den stadig det meste af vejen op. Er der noget
+# galt med et af sporene (forkert kilde, slukket mikrofon), bliver det højst
+# 12 dB værre, og gem-dialogens advarsler om stille spor gælder stadig.
+# At opgive helt (ingen flytning) ville ramme det første, sandsynlige
+# tilfælde hårdest: en sang som den, hvor stemmen lå 14 LU over melodien
 MAX_SHIFT_DB = 12.0
 # ebur128 melder én blok hver 100 ms
 FRAME_S = 0.1
@@ -91,13 +96,18 @@ def measure_shift(voice: Sequence[float], melody: Sequence[float],
         return AutoResult(None, None, sung_s,
                           f"kun {sung_s:.1f} s sang at måle på")
 
-    with_melody = sum(1 for i in sung if melody[i] > ABS_GATE_LUFS)
-    if with_melody < MIN_MELODY_SHARE * len(sung):
+    # Forholdet regnes kun, hvor melodien også spiller. Forsvinder den et
+    # stykke (lyden skiftede til Bluetooth, videoen blev sat på pause), ville
+    # de stille blokke ellers tælle som en svagere melodi, og stemmen blive
+    # skruet ned i hele sangen. På de ni optagelser er der ingen forskel:
+    # melodien var aldrig stille under sang
+    both = [i for i in sung if melody[i] > ABS_GATE_LUFS]
+    if len(both) < MIN_MELODY_SHARE * len(sung):
         return AutoResult(None, None, sung_s,
                           "melodien er stille, mens der synges")
 
-    diff = (_energy_mean(voice[i] for i in sung)
-            - _energy_mean(melody[i] for i in sung))
+    diff = (_energy_mean(voice[i] for i in both)
+            - _energy_mean(melody[i] for i in both))
     shift = target_lu - diff
     capped = abs(shift) > MAX_SHIFT_DB
     shift = max(-MAX_SHIFT_DB, min(MAX_SHIFT_DB, shift))

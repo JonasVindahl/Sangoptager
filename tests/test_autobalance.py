@@ -91,6 +91,16 @@ def test_a_cappella_gives_no_shift():
     assert "melodien" in res.reason
 
 
+def test_melody_dropping_out_while_singing_does_not_pull_voice_down():
+    """Forsvinder melodien et stykke (lyden skiftede til Bluetooth, videoen
+    blev sat på pause), må de stille blokke ikke tælle som en svagere
+    melodi. Ellers blev stemmen skruet ned i hele sangen."""
+    voice, melody = _song(-15.0, -25.0)
+    melody[-200:] = [SILENCE] * 200          # en tredjedel af sangen
+    res = ab.measure_shift(voice, melody)
+    assert res.voice_over_melody_lu == pytest.approx(10.0)
+
+
 def test_tracks_of_different_length_are_paired_from_the_start():
     voice, melody = _song(-15.0, -25.0)
     res = ab.measure_shift(voice + [-15.0] * 200, melody)

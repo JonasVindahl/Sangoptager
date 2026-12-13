@@ -174,6 +174,27 @@ def test_clipping_warning_with_auto_does_not_say_move_the_slider(qapp, home,
         dlg.deleteLater()
 
 
+def test_clipping_warning_without_melody_track_skips_balance_advice(
+        qapp, home, messages):
+    """Kun stemmen er optaget: der er ingen melodi og ingen balance at
+    flytte."""
+    from sangoptager.audio.capture import RecordingResult, TrackStats
+    from sangoptager.ui.save_dialog import SaveDialog
+
+    mic = TrackStats(rms_peak=0.7, true_peak=1.0, clipped_seconds=2.0,
+                     seconds=30.0)
+    for auto in (False, True):
+        dlg = SaveDialog(RecordingResult(None, None, 30.0, mic=mic, loop=None),
+                         0.5, True, titles=[], parent=None, auto=auto)
+        try:
+            clip = [w for w in dlg._warnings() if "forvrænget" in w]
+            assert len(clip) == 1
+            assert "melodien" not in clip[0]
+            assert "balance" not in clip[0].lower()
+        finally:
+            dlg.deleteLater()
+
+
 def test_details_button_is_danish_in_both_states(qapp):
     """Qt sætter selv "Show Details..." / "Hide Details..." på knappen og
     skifter mellem dem ved hvert klik. Appens eneste bruger læser dansk."""

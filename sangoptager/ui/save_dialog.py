@@ -115,8 +115,10 @@ class SaveDialog(QDialog):
         self._audio_out = None
         self._preview_worker: _PreviewWorker | None = None
         self._preview_path: str | None = None
-        # (balance, auto) som prøvelyt-filen blev mixet med
+        # (balance, auto) som prøvelyt-filen blev mixet med, og mixets
+        # måletal, når det er færdigt
         self._preview_key: tuple | None = None
+        self._preview_measured: dict | None = None
         self._leaving = False   # sat, når dialogen er på vej ud
         self._auto_at_start = auto
 
@@ -151,7 +153,8 @@ class SaveDialog(QDialog):
         layout.addWidget(self._title_edit)
 
         self._balance = BalanceSlider(balance, auto=auto)
-        self._balance.autoChanged.connect(self._auto_toggled)
+        self._balance.autoChanged.connect(self._sync_auto_hint)
+        self._balance.valueChanged.connect(self._sync_auto_hint)
         # Hvad auto gjorde, vises efter prøvelyt, så man kan høre og se det
         self._auto_hint = QLabel("")
         self._auto_hint.setObjectName("hintLabel")
@@ -220,7 +223,9 @@ class SaveDialog(QDialog):
             #
             # Med auto-balance (v1.18.0) retter mixet selv forholdet. Så ville
             # rådet om at flytte skyderen give for meget stemme
-            if self._auto_at_start:
+            if loop is None:
+                advice = ""     # kun stemmen er optaget: ingen balance
+            elif self._auto_at_start:
                 advice = ("Auto-balancen lægger stemmen på plads over "
                           "melodien igen: tryk Lyt for at høre det, før du "
                           "gemmer.")
@@ -231,7 +236,8 @@ class SaveDialog(QDialog):
             warnings.append(
                 f"Stemmen var så kraftig, at lyden blev forvrænget i "
                 f"{mic.clipped_seconds:.0f} sekunder. Syng lidt længere fra "
-                "mikrofonen, eller skru ned for mikrofonens niveau. " + advice
+                "mikrofonen, eller skru ned for mikrofonens niveau."
+                + (f" {advice}" if advice else "")
             )
         if loop is not None and loop.rms_peak < SILENCE_PEAK:
             warnings.append(
@@ -268,7 +274,7 @@ class SaveDialog(QDialog):
             self._stop_playback()
             return
 
-        key = (self._balance.value, self._balance.auto)
+        key = self._current_key()
         if self._preview_path and self._preview_key == key:
             self._play(self._preview_path)
             return
@@ -279,6 +285,8 @@ class SaveDialog(QDialog):
             self._result, key[0], self._normalize, key[1], self
         )
         self._preview_key = key
+        self._preview_measured = None
+        self._sync_auto_hint()
         self._preview_worker.done.connect(self._preview_ready)
         self._preview_worker.failed.connect(self._preview_failed)
         self._preview_worker.start()
@@ -287,19 +295,28 @@ class SaveDialog(QDialog):
         if self._leaving:
             return      # mixet blev færdigt lige som dialogen lukkede
         self._preview_path = path
+        self._preview_measured = measured
         self._listen_btn.setEnabled(True)
-        self._show_auto_hint(_auto_hint_text(measured))
+        self._sync_auto_hint()
         self._play(path)
 
-    def _show_auto_hint(self, text: str | None):
-        self._auto_hint.setText(text or "")
-        self._auto_hint.setVisible(bool(text))
-        self._fit_height()
+    def _current_key(self) -> tuple:
+        return (self._balance.value, self._balance.auto)
 
-    def _auto_toggled(self, _auto: bool):
-        # Teksten handlede om det forrige mix
-        if not self._auto_hint.isHidden():
-            self._show_auto_hint(None)
+    def _sync_auto_hint(self, *_):
+        """Teksten om, hvad Auto gjorde, hører til det mix, man hørte. Den
+        vises kun, når skyderen og Auto står, som da der blev mixet, og
+        kommer igen, når de stilles tilbage, eller mixet afspilles igen."""
+        text = None
+        if self._preview_measured is not None \
+                and self._preview_key == self._current_key():
+            text = _auto_hint_text(self._preview_measured)
+        shown = not self._auto_hint.isHidden()
+        if text:
+            self._auto_hint.setText(text)
+        if bool(text) != shown:
+            self._auto_hint.setVisible(bool(text))
+            self._fit_height()
 
     def _fit_height(self):
         """Kun bredden må trækkes, højden følger indholdet. Med ombrudt tekst
@@ -316,6 +333,8 @@ class SaveDialog(QDialog):
         self._listen_btn.setEnabled(True)
         self._listen_btn.setText("▶  Lyt")
         self._preview_key = None
+        self._preview_measured = None
+        self._sync_auto_hint()
         show_message(self, "Prøvelyt",
                      "Prøvelyt kunne ikke laves. Du kan stadig gemme sangen.",
                      icon=QMessageBox.Warning, details=message)

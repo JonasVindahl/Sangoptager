@@ -84,6 +84,9 @@ løftes højst 24 dB. Fejler ffmpeg, står returkoden og hele fejlteksten i
 **Auto-balance (fra v1.18.0):** Knappen **Auto** ved lydbalancen slår den til
 og fra, både i hovedvinduet og i gem-dialogen. Den er slået til som standard,
 også i en installation, der opdateres fra en ældre version, og valget huskes.
+Ved opdateringen sættes skyderen på midten, hvis den stod et andet sted: en
+gammel balance var en kompensation uden Auto og ville ellers blive lagt oven i
+det, Auto finder.
 
 Med Auto måler appen ved gem, hvor højt der synges i forhold til melodien, og
 flytter balancen, så stemmen ligger **6 LU over melodien** dér, hvor der
@@ -95,7 +98,8 @@ om til +6 LU lød de godt, og Auto finder de samme balancer inden for 0,01.
 Der måles kun i de sungne afsnit. Lydstyrken af begge spor aflæses hver
 100 ms (400 ms-blokke som i EBU R128), og de blokke, hvor stemmesporet er over
 sin egen relative gate (10 LU under gennemsnittet), tæller som sang. Et langt
-instrumentalt intro eller outro påvirker derfor ikke resultatet.
+instrumentalt intro eller outro påvirker derfor ikke resultatet. Forsvinder
+melodien et stykke under sangen, tæller de stille blokke ikke med.
 
 Skyderen er finjustering omkring det, Auto finder. Midten er præcis Auto, og
 udlæsningen viser, hvor meget skyderen flytter derfra, fx `auto · stemme 2,8 dB
