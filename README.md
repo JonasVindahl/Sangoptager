@@ -15,7 +15,9 @@ så det eksisterende bibliotek ikke knækker.
 4. Filen lander i `<sync-mappe>\ÅÅÅÅ-MM\` og synkroniseres af Nextcloud/Syncthing.
 
 Lydbalancen kan justeres både under optagelsen og i gem-dialogen — mixet sker
-først når der trykkes Gem. **▶ Lyt** i gem-dialogen afspiller mixet med den
+først når der trykkes Gem. Med **Auto** slået til (standard fra v1.18.0)
+lægger appen selv stemmen over melodien, og skyderen finjusterer derfra; se
+*Auto-balance* nedenfor. **▶ Lyt** i gem-dialogen afspiller mixet med den
 valgte balance, før der gemmes. Var stemmen eller melodien nær-stille under
 optagelsen (glemt mikrofon, musikken spillede ikke), eller blev stemmen så
 kraftig at lyden blev forvrænget, advarer dialogen, før der gemmes. Alle sange loudness-normaliseres (EBU R128, kan slås fra i ⚙),
@@ -66,10 +68,11 @@ skete, da mikrofonen blev skruet ned efter klip-advarslen i v1.16.0.
 
 Måletallene skrives i loggen ved hvert gem (`Måling: stemme … LUFS, melodi …
 LUFS (forskel …), mix … LUFS, peak … → gain …`), så et skævt forhold mellem
-stemme og melodi kan ses bagefter. Appen retter endnu ikke selv på forholdet
-mellem de to spor. Det bestemmes af mikrofonens niveau, melodiens lydstyrke og
-lydbalancen: skrues mikrofonen ned, skal balancen flyttes tilsvarende mod
-Stemme.
+stemme og melodi kan ses bagefter. Til og med v1.17.0 rettede appen ikke selv
+på forholdet mellem de to spor. Det blev bestemt af mikrofonens niveau,
+melodiens lydstyrke og lydbalancen: blev mikrofonen skruet ned, skulle
+balancen flyttes tilsvarende mod Stemme. Fra v1.18.0 klarer Auto-balancen det,
+når den er slået til.
 
 Stemmen lægges altid midt i lydbilledet (mikrofonens kanaler midles til mono),
 melodien bevares i stereo, og MP3'en er altid stereo 44,1 kHz, uanset hvilken
@@ -77,6 +80,42 @@ mikrofon der er valgt. Er optagelsen tavs eller for kort til at måle, gemmes
 den uden forstærkning i stedet for at fejle, og en næsten tavs optagelse
 løftes højst 24 dB. Fejler ffmpeg, står returkoden og hele fejlteksten i
 `app.log`.
+
+**Auto-balance (fra v1.18.0):** Knappen **Auto** ved lydbalancen slår den til
+og fra, både i hovedvinduet og i gem-dialogen. Den er slået til som standard,
+også i en installation, der opdateres fra en ældre version, og valget huskes.
+Ved opdateringen sættes skyderen på midten, hvis den stod et andet sted: en
+gammel balance var en kompensation uden Auto og ville ellers blive lagt oven i
+det, Auto finder.
+
+Med Auto måler appen ved gem, hvor højt der synges i forhold til melodien, og
+flytter balancen, så stemmen ligger **6 LU over melodien** dér, hvor der
+synges. Tallet er fundet ved lytning. På ni rigtige optagelser med den samme
+balance lå stemmen fra 2 til 14 LU over melodien, alt efter hvor tæt der blev
+sunget på mikrofonen, mikrofonens niveau og hvor højt videoen spillede. Mixet
+om til +6 LU lød de godt, og Auto finder de samme balancer inden for 0,01.
+
+Der måles kun i de sungne afsnit. Lydstyrken af begge spor aflæses hver
+100 ms (400 ms-blokke som i EBU R128), og de blokke, hvor stemmesporet er over
+sin egen relative gate (10 LU under gennemsnittet), tæller som sang. Et langt
+instrumentalt intro eller outro påvirker derfor ikke resultatet. Forsvinder
+melodien et stykke under sangen, tæller de stille blokke ikke med.
+
+Skyderen er finjustering omkring det, Auto finder. Midten er præcis Auto, og
+udlæsningen viser, hvor meget skyderen flytter derfra, fx `auto · stemme 2,8 dB
+op`. Står skyderen helt ude (kun stemme eller kun melodi), rører Auto den
+ikke. Efter **▶ Lyt** står det i gem-dialogen, hvad Auto gjorde, fx "Auto har
+skruet stemmen 8,1 dB ned i forhold til melodien". Slås Auto fra, er skyderen
+og dens udlæsning som før.
+
+Auto ændrer aldrig balancen undervejs i sangen: det er én fast flytning på
+højst 12 dB. En sang med store udsving i melodien (stille vers, højt omkvæd)
+rammes derfor kun i gennemsnit, og så kan skyderen stadig bruges. Er der under
+5 sekunders sang, er melodien stille, mens der synges (a cappella), eller
+fejler målingen, gemmes sangen med skyderens balance, som uden Auto. Målingen
+er et ekstra gennemløb af sporene og koster et par sekunder ved gem og
+prøvelyt. Resultatet står i loggen (`Auto-balance: stemmen … LU over melodien
+i … s sang → flyttes … dB, balance … → …`) og i arkivets `info.json`.
 
 **Niveaumetrene** er inddelt i dB som et studiemeter, ikke i lineær amplitude.
 Bunden ligger ved -60 dBFS, og der er lige langt mellem hver 6 dB hele vejen,
@@ -99,7 +138,9 @@ niveau i Windows. Fra v1.17.0 siger advarslen også, at stemmen så bliver
 lavere i forhold til melodien, og at lydbalancen skal flyttes mod Stemme og
 forholdet høres med Lyt, før der gemmes. Det råd manglede i v1.16.0: dér blev
 mikrofonen skruet ned, balancen blev stående, og sangen blev gemt med stemmen
-for lavt.
+for lavt. Med Auto slået til (v1.18.0) siger advarslen i stedet, at
+Auto-balancen lægger stemmen på plads igen. Flyttede man også skyderen, ville
+stemmen ende for højt.
 
 **Synkronisering:** Melodisporet skal dække nøjagtig samme tidsrum som
 mikrofonen — fra Optag til Stop. Det kræver to modtræk, fordi WASAPI-loopback
@@ -218,7 +259,8 @@ mål-PC'en er det bare: pak ud → dobbeltklik `Sangoptager.exe`.
 
 Før noget udgives, starter workflow'en den byggede exe med `--selvtest`. Den
 importerer alle appens moduler, finder den bundlede ffmpeg, mixer to korte
-toner til en MP3, tagger og læser den igen, opretter appens dialoger uden at
+toner til en MP3, tagger og læser den igen, prøver at auto-balancen kan læse
+den bundlede ffmpegs måleblokke, opretter appens dialoger uden at
 vise dem og bygger de SSL-kontekster updateren bruger. Hvert trin skrives som
 en linje i kørslens log. Fejler ét, stopper kørslen, og intet udgives. Testene
 i `tests/` kører mod kildekoden og kan ikke opdage, at PyInstaller har glemt
@@ -262,7 +304,8 @@ er nødvendig på hans maskine.
 | Modul | Ansvar |
 |---|---|
 | `sangoptager/audio/capture.py` | Optager mic + WASAPI-loopback til to WAV-filer (PyAudioWPatch på Windows) |
-| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix, måling pr. spor, fast gain til -16 LUFS (limiter ved behov) → MP3 320k |
+| `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix, auto-balancens forgennemløb, måling pr. spor, fast gain til -16 LUFS (limiter ved behov) → MP3 320k |
+| `sangoptager/audio/autobalance.py` | Auto-balance: stemme mod melodi i de sungne afsnit, flytning til +6 LU, omregning mellem balance og dB |
 | `sangoptager/library.py` | Navngivning (inverteret dato), parsing og ID3-retagging — porteret 1:1 fra det gamle script |
 | `sangoptager/ui/` | PySide6-GUI: hovedvindue, gem-dialog, indstillinger |
 | `sangoptager/settings.py` | `config.json` + temp-mappe til rå spor |

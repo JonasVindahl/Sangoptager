@@ -8,6 +8,10 @@ Normalisering (EBU R128) sker i to gennemløb: først måles stemmen, melodien
 og hele mixet i én ffmpeg-kørsel, derefter anvendes ét konstant gain, så
 mixet rammer -16 LUFS. Forstærkningen ændres aldrig undervejs i sangen.
 
+Med auto-balance (se autobalance.py) kommer et gennemløb før de to: det
+måler sporene blok for blok og flytter balancen, så stemmen ligger et fast
+stykke over melodien dér, hvor der synges. Skyderen finjusterer derfra.
+
 Tidligere brugte andet gennemløb loudnorm med linear=true. Men loudnorm
 skifter uden besked til dynamisk tilstand, når målt peak + løft ville gå over
 loftet, eller når lydstyrkeområdet (LRA) er over 11 LU. Så skrues der op og
@@ -29,6 +33,7 @@ import threading
 import wave
 
 from ..logsetup import log
+from .autobalance import apply_shift, measure_shift, parse_framelog
 
 MP3_BITRATE = "320k"
 OUT_RATE = 44100
@@ -151,6 +156,8 @@ def _conform_melody(channels: int | None) -> str:
 # hinanden uanset rækkefølgen i grafen
 _METER = "ebur128@{name}=framelog=quiet"
 _MIX_METER = "ebur128@mix=peak=true:framelog=quiet"
+# Auto-balancens måler: én linje pr. 100 ms-blok (kræver -loglevel verbose)
+_FRAME_METER = "ebur128@{name}=framelog=verbose"
 
 
 def _limiter(limit: float) -> str:
@@ -232,6 +239,17 @@ def build_filter(mic_gain: float, loop_gain: float, normalize: bool,
                     loop_channels, single, meters)
     finisher = _finisher(normalize, gain_db, limiter)
     return f"{graph},{finisher}" if finisher else graph
+
+
+def _auto_filter(mic_channels: int | None, loop_channels: int | None) -> str:
+    """Auto-balancens forgennemløb: hvert spor måles uden balance-gain, i
+    samme kanalformat som i mixet. amix med duration=longest sørger for, at
+    begge spor læses helt igennem, også når det ene er kortest."""
+    return (f"[0:a]{_conform_voice(mic_channels)},{_VOICE_TO_STEREO},"
+            f"{_FRAME_METER.format(name='stemme')}[v];"
+            f"[1:a]{_conform_melody(loop_channels)},"
+            f"{_FRAME_METER.format(name='melodi')}[m];"
+            "[v][m]amix=inputs=2:duration=longest:normalize=0")
 
 
 # ── ffmpeg-kørsel ───────────────────────────────────────────────────────────
@@ -387,6 +405,7 @@ def mixdown(
     normalize: bool = True,
     measured: dict | None = None,
     cancel: threading.Event | None = None,
+    auto: bool = False,
 ) -> str:
     """Mix (eller konvertér et enkelt spor) til MP3. Returnerer stien.
 
@@ -399,11 +418,20 @@ def mixdown(
     Output er altid stereo 44,1 kHz. Sporene tidsforskydes ikke: de er
     allerede synkrone fra optagelsen.
 
+    auto=True: balancen flyttes, så stemmen ligger autobalance.TARGET_LU
+    over melodien i de sungne afsnit, og balance er så finjustering omkring
+    det (0,5 = præcis det, auto fandt). Kun med begge spor, og ikke når
+    balancen står helt ude (0 eller 1). Kan auto ikke måle noget brugbart,
+    bruges balance uændret. Virker også uden normalisering.
+
     measured: gives en dict, fyldes den med måletallene (voice_lufs,
     melody_lufs, voice_minus_melody_lu, mix_lufs, mix_lra_lu, mix_peak_db,
     gain_db, gain_capped, limiter, normalized). Et spor, der ikke er med, får
     ingen nøgle, og blev intet målt (normalize=False, eller målingen fejlede),
-    er kun gain_db, gain_capped, limiter og normalized med.
+    er kun gain_db, gain_capped, limiter og normalized med. Altid med er auto
+    (bad man om det) og balance (den balance, der faktisk blev mixet med).
+    Kørte auto-målingen, er auto_shift_db (None = ingen ændring),
+    auto_voice_over_melody_lu og auto_sung_s også med.
 
     cancel: sættes eventet, mens ffmpeg kører, afbrydes processen, en halv
     outputfil slettes, og der kastes MixdownCancelled.
@@ -412,11 +440,11 @@ def mixdown(
     verificeret.
     """
     return _mixdown(mic_wav, loop_wav, out_mp3, balance, normalize,
-                    measured, cancel)
+                    measured, cancel, auto=auto)
 
 
 def _mixdown(mic_wav, loop_wav, out_path, balance=0.5, normalize=True,
-             measured=None, cancel=None, codec_args=None) -> str:
+             measured=None, cancel=None, codec_args=None, auto=False) -> str:
     """mixdown med valgfrit codec. Testene skriver PCM i stedet for MP3, så
     resultatet kan sammenlignes sample for sample."""
     inputs = [p for p in (mic_wav, loop_wav) if p and os.path.isfile(p)]
@@ -428,7 +456,6 @@ def _mixdown(mic_wav, loop_wav, out_path, balance=0.5, normalize=True,
         raise MixdownError("Outputfilen må ikke være et af lydsporene.")
 
     ffmpeg = find_ffmpeg()
-    mic_gain, loop_gain = balance_gains(balance)
     two_inputs = len(inputs) == 2
     single = "mic" if inputs[0] == mic_wav else "loop"
     layout = dict(
@@ -437,7 +464,13 @@ def _mixdown(mic_wav, loop_wav, out_path, balance=0.5, normalize=True,
         single=single,
     )
     info: dict = {"gain_db": 0.0, "gain_capped": False,
-                  "limiter": not normalize, "normalized": False}
+                  "limiter": not normalize, "normalized": False,
+                  "auto": auto, "balance": balance}
+
+    if auto and two_inputs and 0.0 < balance < 1.0:
+        balance = _auto_balance(ffmpeg, inputs, layout, balance, info, cancel)
+        info["balance"] = balance
+    mic_gain, loop_gain = balance_gains(balance)
 
     # Uden normalisering måles der ikke: ebur128 på tre strømme koster ca. 1 s
     # på en 4-minutters sang, og så ville et gem blive langsommere end før
@@ -466,6 +499,47 @@ def _mixdown(mic_wav, loop_wav, out_path, balance=0.5, normalize=True,
     if not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
         raise MixdownError("MP3-filen blev ikke skrevet korrekt.")
     return out_path
+
+
+def _auto_balance(ffmpeg, inputs, layout, balance, info, cancel) -> float:
+    """Forgennemløbet for auto-balance. Returnerer balancen, der skal mixes
+    med. Fejler målingen, er det brugerens egen balance: en sang uden auto
+    er bedre end ingen sang."""
+    info["auto_shift_db"] = None
+    info["auto_voice_over_melody_lu"] = None
+    info["auto_sung_s"] = 0.0
+    filt = _auto_filter(layout["mic_channels"], layout["loop_channels"])
+    try:
+        proc = _run_ffmpeg(ffmpeg, inputs, filt, "verbose",
+                           ["-f", "null", _NULL_SINK], cancel)
+    except OSError as exc:
+        log.warning("Auto-balance kunne ikke starte ffmpeg (%s); balancen "
+                    "%.2f bruges uændret", exc, balance)
+        return balance
+    if proc.returncode != 0:
+        # -loglevel verbose skriver meget; fejlen står til sidst
+        log.warning("Auto-balance-målingen fejlede (%s); balancen %.2f bruges "
+                    "uændret. ffmpeg skrev til sidst:\n%s",
+                    _describe_code(proc.returncode), balance,
+                    proc.stderr.strip()[-2000:] or "(ingen fejlbesked)")
+        return balance
+
+    frames = parse_framelog(proc.stderr)
+    result = measure_shift(frames.get("stemme", []), frames.get("melodi", []))
+    info["auto_shift_db"] = result.shift_db
+    info["auto_voice_over_melody_lu"] = result.voice_over_melody_lu
+    info["auto_sung_s"] = round(result.sung_s, 1)
+    if result.shift_db is None:
+        log.info("Auto-balance springes over: %s. Balancen %.2f bruges "
+                 "uændret", result.reason, balance)
+        return balance
+
+    new_balance = apply_shift(balance, result.shift_db)
+    log.info("Auto-balance: stemmen %+.1f LU over melodien i %.0f s sang → "
+             "flyttes %+.1f dB%s, balance %.2f → %.2f",
+             result.voice_over_melody_lu, result.sung_s, result.shift_db,
+             " (begrænset)" if result.capped else "", balance, new_balance)
+    return new_balance
 
 
 def _measure_and_decide(ffmpeg, inputs, mic_gain, loop_gain, two_inputs,

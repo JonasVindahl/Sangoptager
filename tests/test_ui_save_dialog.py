@@ -35,16 +35,23 @@ class BlockingMix:
         self.started = threading.Event()
         self.release = threading.Event()
         self.cancel = None
+        self.auto = None
+        self.calls = 0
+        self.measured = {}
 
     def __call__(self, mic, loop, out, balance=0.5, normalize=True,
-                 cancel=None, measured=None):
+                 cancel=None, measured=None, auto=False):
         self.cancel = cancel
+        self.auto = auto
+        self.calls += 1
         self.started.set()
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and not self.release.is_set():
             if self.honor_cancel and cancel is not None and cancel.is_set():
                 raise MixdownCancelled("afbrudt")
             time.sleep(0.01)
+        if measured is not None:
+            measured.update(self.measured)
         return out
 
 
@@ -90,8 +97,8 @@ def _leave(dlg, how, messages):
         dlg._on_delete()
 
 
-EXPECTED = {"esc": ("keep",), "x": ("keep",), "save": ("save", "Prøvesang", 0.5),
-            "delete": ("delete",)}
+EXPECTED = {"esc": ("keep",), "x": ("keep",),
+            "save": ("save", "Prøvesang", 0.5, False), "delete": ("delete",)}
 
 
 @pytest.mark.parametrize("how", ["esc", "x", "save", "delete"])
@@ -137,3 +144,106 @@ def test_delete_confirmation_uses_danish_buttons(dialog, messages):
     assert box["default"] == "Nej"
     assert dialog.result_action is None
 
+
+
+# ── Auto-balance ────────────────────────────────────────────────────────────
+
+
+def _finish_preview(dlg):
+    dlg.mix.release.set()
+    assert wait_until(lambda: dlg.played, 5000)
+    dlg.mix.release.clear()
+    dlg.mix.started.clear()
+
+
+def test_save_carries_the_auto_choice(dialog):
+    dialog._balance.set_auto(True)
+    dialog._title_edit.setText("Prøvesang")
+    dialog._on_save()
+    assert dialog.result_action == ("save", "Prøvesang", 0.5, True)
+
+
+def test_dialog_starts_with_the_auto_choice_it_was_given(qapp, home):
+    dlg = sd.SaveDialog(make_result(temp_recording_dir()), 0.5, True,
+                        titles=[], auto=True)
+    assert dlg._balance.auto is True
+    dlg.deleteLater()
+
+
+def test_preview_uses_auto_and_says_what_it_did(dialog):
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1,
+                           "auto_voice_over_melody_lu": 14.1,
+                           "auto_sung_s": 89.9, "balance": 0.24}
+    assert dialog._auto_hint.isHidden()
+    _start_preview(dialog)
+    assert dialog.mix.auto is True
+    _finish_preview(dialog)
+    assert not dialog._auto_hint.isHidden()
+    assert "8,1 dB ned" in dialog._auto_hint.text()
+    # Dialogen er vokset, så teksten ikke klemmes
+    lay = dialog.layout()
+    assert dialog.height() >= lay.totalHeightForWidth(dialog.width())
+
+
+@pytest.mark.parametrize("measured, expected", [
+    ({"auto": True, "auto_shift_db": 3.5}, "3,5 dB op"),
+    ({"auto": True, "auto_shift_db": 0.02}, "allerede"),
+    ({"auto": True, "auto_shift_db": None}, "kunne ikke"),
+])
+def test_auto_hint_texts(dialog, measured, expected):
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = measured
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    assert expected in dialog._auto_hint.text()
+
+
+def test_no_hint_when_auto_was_not_measured(dialog):
+    """Auto af, eller skyderen helt ude: der er intet at fortælle."""
+    dialog.mix.measured = {"auto": False, "balance": 0.5}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    assert dialog._auto_hint.isHidden()
+
+
+def test_hint_only_shows_for_the_mix_that_was_heard(dialog):
+    """Teksten hører til det mix, man hørte. Flyttes skyderen, forsvinder
+    den, og den kommer igen, når skyderen står, som da der blev mixet."""
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    assert not dialog._auto_hint.isHidden()
+    dialog._balance.set_value(0.0)          # kun melodi: auto gør intet
+    assert dialog._auto_hint.isHidden()
+    dialog._balance.set_value(0.5)
+    assert not dialog._auto_hint.isHidden()
+
+
+def test_hint_returns_when_cached_mix_is_replayed(dialog):
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    dialog._balance.set_auto(False)
+    dialog._balance.set_auto(True)
+    dialog._on_listen()                     # samme mix: ingen ny mixning
+    assert dialog.mix.calls == 1
+    assert "8,1 dB ned" in dialog._auto_hint.text()
+    assert not dialog._auto_hint.isHidden()
+
+
+def test_toggling_auto_after_preview_mixes_again_and_hides_old_hint(dialog):
+    dialog._balance.set_auto(True)
+    dialog.mix.measured = {"auto": True, "auto_shift_db": -8.1}
+    _start_preview(dialog)
+    _finish_preview(dialog)
+    dialog._on_listen()                     # samme valg: ingen ny mix
+    assert dialog.mix.calls == 1
+    dialog._balance.set_auto(False)
+    assert dialog._auto_hint.isHidden()     # gælder ikke længere
+    dialog.mix.measured = {"auto": False}
+    _start_preview(dialog)
+    assert dialog.mix.calls == 2
+    assert dialog.mix.auto is False

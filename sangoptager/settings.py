@@ -7,9 +7,14 @@ macOS/Linux (udvikling): ~/.config/sangoptager/config.json
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict, dataclass, field
+
+# Samme logger som logsetup.log. logsetup importerer selv herfra, så den kan
+# ikke importeres omvendt
+_log = logging.getLogger("sangoptager")
 
 
 def _config_dir() -> str:
@@ -34,6 +39,10 @@ class Settings:
     loop_device: str | None = None  # None = standard-højttaler
     window_geometry: str = ""       # QMainWindow.saveGeometry() som hex
     normalize: bool = True          # EBU R128 loudness-normalisering ved gem
+    # Auto-balance: mixet lægger selv stemmen over melodien (se
+    # audio/autobalance.py), og balance er finjustering omkring det. Også
+    # slået til for en config fra før v1.18.0, der ikke har nøglen
+    auto_balance: bool = True
 
     @property
     def path(self) -> str:
@@ -48,10 +57,20 @@ class Settings:
         except (OSError, ValueError):
             return settings
         for key in ("output_dir", "artist", "balance", "mic_device",
-                    "loop_device", "window_geometry", "normalize"):
+                    "loop_device", "window_geometry", "normalize",
+                    "auto_balance"):
             if key in data:
                 setattr(settings, key, data[key])
         settings.balance = min(1.0, max(0.0, float(settings.balance)))
+        if "auto_balance" not in data and settings.balance != 0.5:
+            # Config fra før v1.18.0. Dengang var balancen absolut, men med
+            # Auto er den finjustering oven i det, Auto finder. En gammel
+            # kompensation (fx flyttet mod Stemme efter klip-advarslen i
+            # v1.17.0) ville ellers blive lagt oven i Auto, og stemmen ende
+            # flere dB for højt i første sang efter opdateringen
+            _log.info("Auto-balance slået til ved opdatering: den gamle "
+                      "balance %.2f nulstilles til 0.50", settings.balance)
+            settings.balance = 0.5
         return settings
 
     def save(self) -> None:

@@ -43,6 +43,7 @@ FLAG = "--selvtest"
 REQUIRED_MODULES = (
     "sangoptager.app",
     "sangoptager.audio",
+    "sangoptager.audio.autobalance",
     "sangoptager.audio.capture",
     "sangoptager.audio.mixdown",
     "sangoptager.library",
@@ -218,7 +219,8 @@ def _check_ffmpeg() -> str:
     return f"{path} ({first})"
 
 
-def _write_sine(path: str, freq: float, channels: int, seconds: float = 2.0) -> None:
+def _write_sine(path: str, freq: float, channels: int, seconds: float = 2.0,
+                amplitude: int = 8000) -> None:
     """Kort syntetisk tone; nok til at ffmpeg har noget at måle og mixe."""
     frames = int(_SAMPLE_RATE * seconds)
     with wave.open(path, "wb") as w:
@@ -227,7 +229,7 @@ def _write_sine(path: str, freq: float, channels: int, seconds: float = 2.0) -> 
         w.setframerate(_SAMPLE_RATE)
         data = bytearray()
         for i in range(frames):
-            value = int(8000 * math.sin(2 * math.pi * freq * i / _SAMPLE_RATE))
+            value = int(amplitude * math.sin(2 * math.pi * freq * i / _SAMPLE_RATE))
             data += struct.pack("<h", value) * channels
         w.writeframes(bytes(data))
 
@@ -254,6 +256,29 @@ def _check_mixdown(workdir: str) -> str:
     if size == 0:
         raise RuntimeError("MP3-filen er tom eller mangler")
     return f"{size} bytes"
+
+
+def _check_auto_balance(workdir: str) -> str:
+    """Auto-balancen læser ebur128's linje pr. måleblok. Formatet kommer fra
+    den ffmpeg, der følger med exe'en, og kunne de linjer ikke læses, ville
+    auto i stilhed springe over ved hvert gem. Derfor prøves det her, med
+    netop den ffmpeg."""
+    from sangoptager.audio.mixdown import mixdown
+
+    mic = os.path.join(workdir, "auto_mic.wav")
+    loop = os.path.join(workdir, "auto_melodi.wav")
+    # Mere end autobalance.MIN_SUNG_S, og stemmen ca. 10 LU over melodien
+    _write_sine(mic, 440.0, channels=1, seconds=8.0, amplitude=8000)
+    _write_sine(loop, 220.0, channels=2, seconds=8.0, amplitude=2500)
+    measured: dict = {}
+    mixdown(mic, loop, os.path.join(workdir, "auto.mp3"), auto=True,
+            measured=measured)
+    shift = measured.get("auto_shift_db")
+    if shift is None:
+        raise RuntimeError("auto-balancen målte intet; ffmpegs måleblokke "
+                           "kunne ikke læses")
+    return (f"stemmen {measured['auto_voice_over_melody_lu']:+.1f} LU over "
+            f"melodien → flyttes {shift:+.1f} dB")
 
 
 def _check_tags(workdir: str) -> str:
@@ -314,7 +339,8 @@ def _check_qt(report: _Report) -> None:
 
         widgets = [
             LevelMeter("Stemme"),
-            BalanceSlider(0.5),
+            # Auto slået til, så knappens :checked-stil også prøves
+            BalanceSlider(0.5, auto=True),
             RecordButton(),
             # Settings() uden load(): standardværdier, intet læses eller skrives
             SettingsDialog(Settings(), [], []),
@@ -454,6 +480,7 @@ def _run_checks(report: _Report) -> None:
                 _step(report, "ID3-tags", lambda: _check_tags(workdir))
             else:
                 report.fail("ID3-tags", "sprunget over, fordi mixdown fejlede")
+            _step(report, "auto-balance", lambda: _check_auto_balance(workdir))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
