@@ -199,8 +199,8 @@ def test_status_reserves_two_lines(qapp):
 
 # ── Klip-advarslen i gem-dialogen ───────────────────────────────────────────
 
-def _clip_notice(*, auto, with_melody=True, seconds=2.0, **kw):
-    mic = TrackStats(rms_peak=0.7, true_peak=1.0, clipped_seconds=seconds,
+def _clip_notice(*, auto, with_melody=True, spots=5, **kw):
+    mic = TrackStats(rms_peak=0.7, true_peak=1.0, clipped_spots=spots,
                      seconds=30.0)
     loop = (TrackStats(rms_peak=0.3, true_peak=0.5, seconds=30.0)
             if with_melody else None)
@@ -215,8 +215,8 @@ def test_clipping_sends_him_to_the_knob_and_never_to_windows(qapp, home,
                                                             messages):
     """Niveauet i Windows er en dæmpning efter mikrofonen. Skrues der ned
     dér, er toppene stadig skåret af, og appen kunne bare ikke se det mere."""
-    dlg, text = _clip_notice(auto=True, seconds=7.2)
-    assert "7 sekunder" in text and "Stem mikrofonen" in text
+    dlg, text = _clip_notice(auto=True, spots=7)
+    assert "7 steder" in text and "Stem mikrofonen" in text
     assert "Windows" not in text and "niveau" not in text
     assert "mod Stemme" not in text         # Auto retter selv forholdet
     dlg.deleteLater()

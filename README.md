@@ -50,22 +50,28 @@ Stemningen virker som en guitarstemmer. Måleren har tre felter, *for lavt*,
 Passer betyder, at de højeste toppe ligger **9-18 dB under loftet**. Når det
 har passet i tre sekunder i alt, er mikrofonen stemt, og det bliver stående,
 selv om der holdes en pause. Datoen vises i hovedvinduet. Blev en sang
-forvrænget i mere end et sekund, står der *skal stemmes*, og gem-dialogen har
-en knap til det.
+forvrænget mindst tre steder, står der *skal stemmes*, og gem-dialogen har en
+knap til det.
 
 Under optagelsen viser den samme måler, hvordan stemmen ligger. Her er rådet
 ved forvrængning **"gå lidt tilbage"** og aldrig at dreje på knappen: Auto-
 balancen flytter hele sangen med ét tal, så et skift på knappen midt i sangen
 ville kunne høres.
 
-**Forvrængning med sænket Windows-niveau:** Er niveauet i Windows skruet ned
-til fx 50 %, når de afskårne toppe aldrig op på fuld skala, og et tjek på 0 dB
-ser dem ikke. Appen leder derfor efter toppe, der er *flade*: mindst fem
-samples i træk på samme højeste værdi. Den højde er mikrofonens reelle loft,
-og måleren regnes i forhold til det. Loftet huskes til næste sang og glemmes,
-når der vælges en anden mikrofon. At G-Track Pro'en opfører sig sådan, er
-udledt af, hvordan Windows' lydstyring virker, og prøvet på syntetisk lyd. Det
-er ikke målt på selve mikrofonen.
+**Sådan kendes en skåret top:** Målt på ni rigtige sange fra en G-Track Pro
+skærer mikrofonen af et sted mellem 0,93 og 1,0 af fuld skala, og toppen bliver
+ikke helt flad, men hælder lidt. Et tjek på 0 dB, som i v1.18.0, så derfor kun
+en mindre del af forvrængningen: 0,1-0,7 sekund pr. sang, hvor der nu findes op
+til 63 steder. Appen ser i stedet på formen: mange samples i træk tæt på bølgens
+højeste og et brat fald lige udenfor. En rund top falder altid blødt, uanset
+hvor dyb tonen er. Af 109.600 buffere, der med sikkerhed var rene, tager reglen
+fejl af 7. Tallene bag grænserne står ved `FLAT_SHAPES` i `audio/capture.py`.
+
+Formen er den samme, når niveauet i Windows er skruet ned, og toppene derfor
+ligger på fx 0,5. Højden på en skåret top er mikrofonens reelle loft, og måleren
+regnes i forhold til det. Loftet huskes til næste sang og glemmes, når der
+vælges en anden mikrofon. At Windows' niveau er en ren digital dæmpning efter
+mikrofonen, er udledt og ikke målt; sangene er optaget med niveauet på 100 %.
 
 Måleren viste til og med v1.18.0 to bjælker med dB-tal, farveskift og `KLIP`.
 Den krævede, at man vidste, hvad -6 dB betyder, og den sagde ikke, hvad man

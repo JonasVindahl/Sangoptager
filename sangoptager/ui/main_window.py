@@ -73,7 +73,7 @@ from ..update import (
 from . import theme
 from .dates import day_text
 from .recordings_dialog import RecordingsDialog
-from .save_dialog import CLIPPING_S, SaveDialog
+from .save_dialog import CLIPPING_SPOTS, SaveDialog
 from .settings_dialog import SettingsDialog
 from .tune_dialog import TuneDialog
 from .widgets import (
@@ -140,6 +140,8 @@ class SaveWorker(QThread):
                      overflows=self._result.overflows,
                      stemme_forvraenget_sek=(round(mic.clipped_seconds, 1)
                                              if mic else None),
+                     stemme_forvraenget_steder=(mic.clipped_spots
+                                                if mic else None),
                      stemme_top=round(mic.true_peak, 3) if mic else None,
                      mikrofonens_loft=round(mic.ceiling, 3) if mic else None,
                      version=__version__,
@@ -234,10 +236,16 @@ def _dbfs(level: float) -> str:
     return f"{20 * math.log10(level):.1f} dB" if level > 0.0 else "-inf dB"
 
 
+# Mikrofonen skærer selv af ved 0,93-1,0. Ligger loftet lavere, er det Windows'
+# niveau, der er sænket
+_LOWERED_IN_WINDOWS = 0.9
+
+
 def _describe_track(name: str, track: TrackStats) -> str:
-    clipped = (f", KLIPPET {track.clipped_seconds:.1f} sek"
+    clipped = (f", KLIPPET {track.clipped_spots} steder "
+               f"({track.clipped_seconds:.1f} sek)"
                if track.clipped_seconds else "")
-    if track.ceiling < 1.0:
+    if track.ceiling < _LOWERED_IN_WINDOWS:
         # Mikrofonens niveau i Windows er sænket. Det skader ikke lyden, men
         # forklarer, hvorfor en klippet stemme kan have en top langt under 0
         clipped += f", loft ved {_dbfs(track.ceiling)} (Windows-niveau sænket)"
@@ -952,7 +960,7 @@ class MainWindow(QMainWindow):
             mic = self.pending.mic
             if mic is not None:
                 self._remember_ceiling(mic.ceiling)
-                if mic.clipped_seconds >= CLIPPING_S:
+                if mic.clipped_spots >= CLIPPING_SPOTS:
                     self.settings.needs_tuning = True
                 self._save_settings()
         self._show_idle()

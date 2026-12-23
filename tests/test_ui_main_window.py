@@ -450,7 +450,7 @@ def test_auto_from_settings_reaches_the_dialog_and_the_mix(window, auto):
 @pytest.mark.skipif(shutil.which("ffmpeg") is None,
                     reason="ffmpeg ikke installeret")
 def test_saved_song_is_archived_as_flac_with_what_was_measured(window):
-    StubRecorder.mic_stats = dict(clipped_seconds=4.0, true_peak=0.7,
+    StubRecorder.mic_stats = dict(clipped_seconds=4.0, clipped_spots=9, true_peak=0.7,
                                   ceiling=0.7)
     _record_and_save(window, "Pakket sang")
     assert wait_until(lambda: window.record_btn.state == "idle"
@@ -460,6 +460,7 @@ def test_saved_song_is_archived_as_flac_with_what_was_measured(window):
     with open(os.path.join(folder, "info.json"), encoding="utf-8") as fh:
         info = json.load(fh)
     assert info["stemme_forvraenget_sek"] == 4.0
+    assert info["stemme_forvraenget_steder"] == 9
     assert info["mikrofonens_loft"] == 0.7
     assert os.path.isfile(info["destination"])
     assert _temp_tracks() == []
@@ -593,7 +594,7 @@ def test_the_ceiling_belongs_to_one_microphone(window, tune):
 
 def test_a_distorted_song_asks_for_tuning_until_it_is_done(window, tune):
     window.tune_btn.click()
-    StubRecorder.mic_stats = dict(clipped_seconds=3.0)
+    StubRecorder.mic_stats = dict(clipped_seconds=0.1, clipped_spots=3)
     press_record(window)
     press_record(window)
     assert window.voice_row.text == "Mikrofon: skal stemmes"
@@ -602,9 +603,20 @@ def test_a_distorted_song_asks_for_tuning_until_it_is_done(window, tune):
     assert window.voice_row.text == "Mikrofon: stemt i dag"
 
 
-def test_a_short_click_does_not_ask_for_tuning(window, tune):
+def test_the_log_only_blames_windows_when_the_level_is_lowered():
+    """Mikrofonen skærer af ved 0,93-0,99, også med niveauet på 100 %."""
+    from sangoptager.audio.capture import TrackStats
+    from sangoptager.ui.main_window import _describe_track
+
+    text = _describe_track("stemme", TrackStats(
+        true_peak=0.98, clipped_seconds=0.3, clipped_spots=6, ceiling=0.95))
+    assert "KLIPPET 6 steder" in text and "Windows" not in text
+    assert "Windows" in _describe_track("stemme", TrackStats(ceiling=0.7))
+
+
+def test_one_or_two_spots_do_not_ask_for_tuning(window, tune):
     window.tune_btn.click()
-    StubRecorder.mic_stats = dict(clipped_seconds=0.3)
+    StubRecorder.mic_stats = dict(clipped_seconds=0.3, clipped_spots=2)
     press_record(window)
     press_record(window)
     assert window.voice_row.text == "Mikrofon: stemt i dag"

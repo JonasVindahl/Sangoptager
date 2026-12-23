@@ -11,6 +11,7 @@ ingen realtidsmixing eller clock-drift-håndtering her.
 
 from __future__ import annotations
 
+import array
 import collections
 import math
 import os
@@ -50,16 +51,24 @@ TAIL_SILENCE_RMS = 0.01
 # over et sekund. At misse en forskydning på under et halvt sekund er langt at
 # foretrække frem for at indsætte stilhed, der ikke var der.
 GAP_FILL_MIN_S = 0.5
-# Flade toppe: så mange samples i træk, der ligger inden for tolerancen af
-# bufferens højeste. Tolerancen dækker PortAudios dither på ±1 og Windows'
-# afrunding, når niveauet er sænket digitalt. Prøvet på syntetiske klange
-# (50-900 Hz, op til 12 overtoner): 5 finder 88 % af de klippede buffere mod
-# 72 % ved 8, og ingen af dem tog fejl af 1500 rene
-FLAT_RUN = 5
-FLAT_TOLERANCE = 3
-# To samples uden for den flade top skal lyden være faldet mindst så meget. En
-# dyb, ren tone er også næsten flad på toppen, men den falder blødt
-FLAT_EDGE = 30
+# Skårne toppe. Målt på ni rigtige sange fra G-Track Pro'en (40 minutter): den
+# skærer af et sted mellem 0,93 og 1,0, og toppen bliver ikke helt flad, men
+# hælder og kruser en smule. Første udgave krævede fem samples inden for 3 trin
+# af hinanden og fandt derfor kun de toppe, der også ramte 32767.
+#
+# Nu ses der på formen: hvor mange samples i træk ligger tæt på bølgens højeste,
+# og hvor brat falder den lige udenfor? En rund top falder blødt, og hvor meget
+# afhænger ikke af, hvor dyb tonen er. Et stykke ud svarende til 1/2 og 1/4 af
+# toppens bredde er den faldet 2 % og 4,5 % for de to former herunder. En skåret
+# top falder langt mere. Den brede form er til lange toppe, der når at hælde.
+#
+# Af 109.600 buffere med top under 0,9, som ikke kan være skåret, tager reglen
+# fejl af 7. Af 874 mellem 0,94 og 1,0 finder den 294; den gamle fandt 0. Lavere
+# krav til faldet finder flere, men så stiger de falske alarmer hurtigt
+FLAT_SHAPES = (     # bånd under toppen, mindste bredde, 1/afstand, mindste fald
+    (0.005, 5, 2, 0.08),
+    (0.02, 8, 4, 0.12),
+)
 # Under -20 dBFS er der for få trin i 16 bit til at kende en flad top
 FLAT_MIN_PEAK = 0.1
 
@@ -70,8 +79,8 @@ class Levels(NamedTuple):
     rms: float = 0.0        # udjævnet RMS 0..1
     peak: float = 0.0       # højeste sample 0..1 siden sidste aflæsning
     clipping: bool = False  # lyden har ramt loftet inden for CLIP_HOLD_S
-    # Hvor loftet ligger, 0..1. Under 1, når Windows' niveau for mikrofonen er
-    # sænket: så er toppene klippet i mikrofonen og skruet ned bagefter
+    # Hvor loftet ligger, 0..1. Mikrofonen skærer af ved 0,93-1,0, og er dens
+    # niveau i Windows sænket, bliver toppene skruet ned bagefter
     ceiling: float = 1.0
 
 
@@ -100,46 +109,44 @@ def _measure(pcm16: bytes) -> tuple[float, float]:
 def _has_flat_top(pcm16: bytes, channels: int, peak: float) -> bool:
     """Er toppene skåret af i et niveau under fuld styrke?
 
-    Mikrofonens forstærker klipper FØR Windows' niveau, som er en digital
-    dæmpning. Står niveauet på fx 70 %, er lyden lige så forvrænget, men
-    toppene ligger på 0,7 og rammer aldrig 32767. Til og med v1.18.0 så appen
-    dem derfor ikke, og et råd om at skrue ned i Windows skjulte fejlen i
-    stedet for at fjerne den.
+    Mikrofonen klipper FØR Windows' niveau, som er en digital dæmpning. Står
+    niveauet på fx 70 %, er lyden lige så forvrænget, men toppene ligger på
+    0,7. Og selv ved 100 % skærer mikrofonen ofte af lidt under 32767. Til og
+    med v1.18.0 talte kun 32767 som klip, så det meste blev overset, og et råd
+    om at skrue ned i Windows skjulte fejlen i stedet for at fjerne den.
 
-    Kaldes for hver buffer i lyd-callbacken. En flad top på FLAT_RUN samples
-    rammer altid mindst ét af hvert FLAT_RUN'te sample, så kun de bliver
-    kigget på, og kun omkring dem, der ligger i toppen, læses naboerne.
+    Kaldes for hver buffer i lyd-callbacken, så kun bufferens højeste og
+    laveste punkt undersøges. Stemmen er skæv, og ofte er det kun den ene side,
+    der bliver skåret.
     """
     if peak < FLAT_MIN_PEAK:
         return False
-    samples = memoryview(pcm16)[: len(pcm16) // 2 * 2].cast("h")
+    samples = array.array("h", pcm16[: len(pcm16) // 2 * 2])
     n = len(samples)
-    top = round(peak * _FULL_SCALE)
-    limit = top - FLAT_TOLERANCE
-    foot = top - FLAT_EDGE
-    for start in range(channels):
-        i = start
-        while i < n:
-            value = samples[i]
-            sign = 1 if value >= limit else -1 if -value >= limit else 0
-            if not sign:
-                i += FLAT_RUN * channels
-                continue
-            first = last = i
-            while first - channels >= 0 \
-                    and samples[first - channels] * sign >= limit:
+    for extreme, sign in ((max(samples), 1), (min(samples), -1)):
+        top = extreme * sign
+        if top < FLAT_MIN_PEAK * _FULL_SCALE:
+            continue
+        first = last = samples.index(extreme)
+        for band, least, part, drop in FLAT_SHAPES:
+            limit = top * (1 - band)
+            while (first >= channels
+                   and samples[first - channels] * sign >= limit):
                 first -= channels
-            while last + channels < n and samples[last + channels] * sign >= limit:
+            while (last + channels < n
+                   and samples[last + channels] * sign >= limit):
                 last += channels
-            if (last - first) // channels + 1 >= FLAT_RUN:
-                before, after = first - 2 * channels, last + 2 * channels
-                # En kant uden for bufferen er ukendt; den anden skal så afgøre
-                # det. Er begge ukendte, er det et konstant signal og ikke lyd
-                edges = [samples[j] * sign <= foot
-                         for j in (before, after) if 0 <= j < n]
-                if edges and all(edges):
-                    return True
-            i = last + FLAT_RUN * channels
+            run = (last - first) // channels + 1
+            if run < least:
+                continue
+            reach = run // part * channels
+            foot = top * (1 - drop)
+            # En kant uden for bufferen er ukendt; den anden skal så afgøre
+            # det. Er begge ukendte, er det et konstant signal og ikke lyd
+            edges = [samples[i] * sign <= foot
+                     for i in (first - reach, last + reach) if 0 <= i < n]
+            if edges and all(edges):
+                return True
     return False
 
 
@@ -161,6 +168,8 @@ class _Meter:
         self.max_peak = 0.0     # højeste sampleværdi i hele optagelsen
         self._new_peak = 0.0    # højeste sampleværdi siden sidste aflæsning
         self._clipped_bytes = 0             # bytes i buffere der ramte loftet
+        self.clipped_spots = 0              # steder i sangen, man kan høre det
+        self._spot_until = 0                # bytes: herfra er det et nyt sted
         self._clip_until = 0.0              # monotonic-tid hvor klip-holdet slut
         self._tail_silence_bytes = 0        # bytes siden sidste hørbare buffer
         self.bytes_received = 0             # til vagthunden i UI'et
@@ -197,6 +206,10 @@ class _Meter:
                 self.ceiling = 1.0
         if clipped:
             self._clipped_bytes += len(data)
+            if self.bytes_received > self._spot_until:
+                # Højst ét sted i sekundet: et skåret ord rammer flere buffere
+                self.clipped_spots += 1
+                self._spot_until = self.bytes_received + self._bytes_per_second
             self._clip_until = time.monotonic() + CLIP_HOLD_S
 
         if rms >= TAIL_SILENCE_RMS:
@@ -371,7 +384,8 @@ class TrackStats:
     """Hvad der blev målt på ét spor gennem en optagelse."""
 
     def __init__(self, rms_peak: float = 0.0, true_peak: float = 0.0,
-                 clipped_seconds: float = 0.0, seconds: float = 0.0,
+                 clipped_seconds: float = 0.0, clipped_spots: int = 0,
+                 seconds: float = 0.0,
                  overflows: int = 0, tail_silence: float = 0.0,
                  gaps: GapReport | None = None, write_failed: bool = False,
                  ceiling: float = 1.0):
@@ -380,13 +394,16 @@ class TrackStats:
         # Højeste sampleværdi — afslører forvrængning, som RMS ikke kan
         self.true_peak = true_peak
         self.clipped_seconds = clipped_seconds
+        # Så mange steder i sangen skete det. Tallet til brugeren: klippene er
+        # korte, og 24 af dem fylder tilsammen under et sekund
+        self.clipped_spots = clipped_spots
         self.seconds = seconds              # sporets længde på disken
         self.overflows = overflows          # buffere driveren meldte tabt
         self.tail_silence = tail_silence    # stilhed op til stop
         # Udfyldte huller — kun til log; sporet er synkront takket være dem
         self.gaps = gaps or GapReport()
         self.write_failed = write_failed
-        # Under 1: Windows' niveau for mikrofonen er sænket (se Levels)
+        # Under 1: mikrofonen skærer af under fuld styrke (se Levels)
         self.ceiling = ceiling
 
     @classmethod
@@ -395,6 +412,7 @@ class TrackStats:
             rms_peak=writer.max_level,
             true_peak=writer.max_peak,
             clipped_seconds=writer.clipped_seconds,
+            clipped_spots=writer.clipped_spots,
             seconds=writer.seconds_written,
             overflows=writer.overflows,
             tail_silence=writer.tail_silence_seconds,

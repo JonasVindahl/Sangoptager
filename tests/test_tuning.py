@@ -37,6 +37,24 @@ def _sine(amplitude: float, freq: float = 220.0, n: int = 1024,
     return b"".join(out)
 
 
+def _from_the_microphone(freq: float, channels: int = 1, n: int = 1024,
+                         gain: float = 1.0) -> bytes:
+    """Sådan ser en for kraftig tone ud fra G-Track Pro'en: skåret af lidt
+    under fuld styrke og derefter gennem et højpas, så toppen hælder omkring
+    0,06 % pr. sample. Formen og bredden på 10-30 samples er målt på rigtige
+    optagelser."""
+    out, before, y = [], 0.0, 0.0
+    leak = 1 - 2 * math.pi * 5 / RATE
+    for i in range(n):
+        v = 1.3 * math.sin(2 * math.pi * freq * i / RATE)
+        v = max(-0.95, min(0.95, v))
+        y = leak * (y + v - before)
+        before = v
+        s = max(-32768, min(32767, round(y * gain * 32767)))
+        out.append(struct.pack("<h", s) * channels)
+    return b"".join(out)
+
+
 def _measure_track(pcm: bytes, channels: int) -> tuple[float, float, bool]:
     rms, peak = _measure(pcm)
     return rms, peak, _has_flat_top(pcm, channels, peak)
@@ -60,6 +78,30 @@ def test_clipping_below_full_scale_is_found(gain, channels, noise):
     _, peak, flat = _measure_track(pcm, channels)
     assert flat is True
     assert peak == pytest.approx(gain, abs=0.001)
+
+
+@pytest.mark.parametrize("gain", [1.0, 0.7, 0.3])
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("freq", [400, 600, 900])
+def test_the_sloping_tops_of_the_real_microphone_are_found(freq, channels,
+                                                           gain):
+    """En skåret top fra mikrofonen er ikke helt flad. Den hælder, og den
+    ligger under 32767, så den blev overset, selv med niveauet på 100 %."""
+    pcm = _from_the_microphone(freq, channels, gain=gain)
+    _, peak, flat = _measure_track(pcm, channels)
+    assert peak < 0.999
+    assert flat is True
+
+
+def test_a_round_top_with_a_flat_tip_is_not_clipped():
+    """Fem samples på næsten samme højde i toppen af en rund bølge. Den
+    slags findes i almindelig sang og gav falsk alarm."""
+    tip = [6930, 6975, 7010, 7040, 7069, 7069, 7071, 7070, 7069, 7040, 7010,
+           6975, 6930]
+    ramp = [round(6900 * math.sin(math.pi / 2 * i / 60)) for i in range(60)]
+    pcm = struct.pack(f"<{2 * len(ramp) + len(tip)}h", *ramp, *tip,
+                      *reversed(ramp))
+    assert _measure_track(pcm, 1)[2] is False
 
 
 @pytest.mark.parametrize("freq", [60, 80, 110, 220, 440, 1000, 3000])
@@ -92,6 +134,25 @@ def test_writer_learns_the_ceiling_and_counts_the_clipping(tmp_path):
     # Et signal over loftet viser, at der er skruet op i Windows igen
     w.write(_sine(0.8))
     assert w.read_levels().ceiling == 1.0
+    w.close()
+
+
+def test_clipped_spots_are_what_can_be_heard(tmp_path):
+    """Ét skåret ord er ét sted, uanset hvor mange buffere det rammer. Et
+    langt råb tæller højst ét sted i sekundet."""
+    w = _writer(tmp_path, flat_tops=True)
+    loud, soft = _from_the_microphone(600), _sine(0.3)
+    second = RATE // 1024 + 1
+    assert w.clipped_spots == 0
+    for _ in range(3):
+        for _ in range(4):
+            w.write(loud)
+        for _ in range(second):
+            w.write(soft)
+    assert w.clipped_spots == 3
+    for _ in range(5 * second):
+        w.write(loud)
+    assert w.clipped_spots in (8, 9)
     w.close()
 
 

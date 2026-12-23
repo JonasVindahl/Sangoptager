@@ -51,10 +51,11 @@ LOOP_TAIL_SILENCE_S = 20.0
 # videoen hakkede eller blev sat på pause.
 BIG_GAP_S = 2.0
 
-# Så meget klippet lyd udløser en advarsel. Klip tælles pr. buffer (23 ms), så
-# en enkelt hård konsonant koster allerede et par tiendedele — grænsen skal
-# ligge højt nok til, at kun hørbar forvrængning når frem til brugeren.
-CLIPPING_S = 1.0
+# Så mange steder skal stemmen være skåret af, før der advares. Til og med
+# v1.18.0 skulle der være klip i et helt sekund, og det nåede ingen af syv
+# rigtige, forvrængede sange: de havde 0,1-0,7 sekund, for hvert klip varer kun
+# et øjeblik. Målingen tager fejl højst to gange i en sang, så to er ikke nok
+CLIPPING_SPOTS = 3
 
 # Prøvelyt-tråde, som dialogen har måttet slippe, fordi mixet ikke lod sig
 # stoppe i tide. En QThread, der destrueres mens den kører, river hele
@@ -272,7 +273,7 @@ class SaveDialog(QDialog):
                 "Stemmen var meget lav eller helt stille under optagelsen. "
                 "Tjek mikrofonen, før du gemmer."
             ))
-        elif mic is not None and mic.clipped_seconds >= CLIPPING_S:
+        elif mic is not None and mic.clipped_spots >= CLIPPING_SPOTS:
             # Toppene er skåret af i mikrofonen: hørbar forvrængning, som
             # hverken balancen eller normaliseringen kan rette op på bagefter.
             #
@@ -288,9 +289,9 @@ class SaveDialog(QDialog):
             if loop is not None and not self._auto:
                 advice = ("Stem mikrofonen før næste sang, og flyt så "
                           "lydbalancen mod Stemme.")
-            seconds = max(1, round(mic.clipped_seconds))
             warnings.append(Notice(
-                f"Stemmen blev forvrænget i {duration_text(seconds)}. "
+                f"Stemmen blev forvrænget {mic.clipped_spots} steder i "
+                "sangen. "
                 + advice, clipped=True))
         if loop is not None and loop.rms_peak < SILENCE_PEAK:
             warnings.append(Notice(

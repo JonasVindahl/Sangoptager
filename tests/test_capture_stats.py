@@ -144,6 +144,7 @@ def test_track_stats_collects_a_finished_track(tmp_path):
     stats = TrackStats.of(writer)
     assert stats.true_peak == pytest.approx(1.0)
     assert stats.clipped_seconds > 0.0
+    assert stats.clipped_spots == 1
     assert stats.rms_peak > 0.5
     assert stats.overflows == 2
     assert stats.write_failed is False

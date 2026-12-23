@@ -286,7 +286,7 @@ def _troubled(folder):
 
     result = make_result(folder)
     result.duration = 200.0
-    result.mic.clipped_seconds = 12.0
+    result.mic.clipped_spots = 12
     result.mic.write_failed = True
     result.mic.overflows = 3
     result.loop.tail_silence = 40.0
@@ -328,7 +328,7 @@ def test_gem_can_always_be_reached(themed, home, messages, monkeypatch, room):
 def test_one_warning_needs_no_scroll_bar(themed, home, messages, monkeypatch):
     monkeypatch.setattr(sd, "screen_room", lambda widget: 700)
     result = make_result(temp_recording_dir())
-    result.mic.clipped_seconds = 12.0
+    result.mic.clipped_spots = 12
     dlg = sd.SaveDialog(result, 0.5, True, on_tune=lambda: False)
     dlg.show()
     pump(50)
