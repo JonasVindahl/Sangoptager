@@ -1,10 +1,11 @@
-"""Dialogen efter Stop: navngiv og Gem — eller Slet. Med prøvelyt og
-advarsel, hvis et af sporene var nær-stille under optagelsen."""
+"""Dialogen efter Stop: navngiv og Gem — eller Slet. Med lydbalance, prøvelyt
+og besked, hvis noget gik galt under optagelsen."""
 
 from __future__ import annotations
 
 import os
 import threading
+from typing import Callable, NamedTuple
 
 from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtWidgets import (
@@ -24,7 +25,8 @@ from ..library import sanitize_title
 from ..logsetup import log
 from ..settings import temp_recording_dir
 from . import theme
-from .widgets import BalanceSlider, show_message
+from .dates import duration_text
+from .widgets import BalanceSlider, Lamp, link_button, show_message
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -90,24 +92,37 @@ def _auto_hint_text(measured: dict) -> str | None:
     shift = measured["auto_shift_db"]
     if shift is None:
         return "Auto kunne ikke måle sangen, så balancen følger skyderen."
-    if abs(shift) < 0.05:
+    # Under en halv dB kan ingen høre forskel. Tallet står i loggen
+    if abs(shift) < 0.5:
         return "Auto: stemmen lå allerede rigtigt i forhold til melodien."
-    amount = f"{abs(shift):.1f}".replace(".", ",")
     way = "op" if shift > 0 else "ned"
-    return f"Auto har skruet stemmen {amount} dB {way} i forhold til melodien."
+    return f"Auto har skruet stemmen {way}, så den passer til melodien."
+
+
+class Notice(NamedTuple):
+    """En besked om optagelsen. serious: sangen har fejl, der kan høres, eller
+    et spor mangler. Så er lampen rød."""
+
+    text: str
+    serious: bool = True
+    clipped: bool = False   # stemmen blev forvrænget: tilbyd at stemme
 
 
 class SaveDialog(QDialog):
-    """Returnerer via .result_action: ('save', titel, balance, auto) eller
-    ('delete',)."""
+    """Returnerer via .result_action: ('save', titel, balance) eller
+    ('delete',).
+
+    on_tune åbner stemningen af mikrofonen og returnerer True, når den er
+    stemt. Uden den vises knappen til det ikke."""
 
     def __init__(self, result: RecordingResult, balance: float, normalize: bool,
                  titles: list[str] | None = None, parent=None,
-                 auto: bool = False):
+                 auto: bool = False,
+                 on_tune: Callable[[], bool] | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Gem optagelse")
+        self.setWindowTitle("Gem sangen")
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(400)
         self.result_action: tuple | None = None
         self._result = result
         self._normalize = normalize
@@ -115,36 +130,25 @@ class SaveDialog(QDialog):
         self._audio_out = None
         self._preview_worker: _PreviewWorker | None = None
         self._preview_path: str | None = None
-        # (balance, auto) som prøvelyt-filen blev mixet med, og mixets
-        # måletal, når det er færdigt
-        self._preview_key: tuple | None = None
+        # Balancen, prøvelyt-filen blev mixet med, og mixets måletal, når det
+        # er færdigt
+        self._preview_key: float | None = None
         self._preview_measured: dict | None = None
         self._leaving = False   # sat, når dialogen er på vej ud
-        self._auto_at_start = auto
+        self._auto = auto
+        self._on_tune = on_tune
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(16)
 
-        mins, secs = divmod(int(result.duration), 60)
-        info = QLabel(f"Optagelse på {mins:02d}:{secs:02d} — hvad hedder sangen?")
-        layout.addWidget(info)
-
-        for warning in self._warnings():
-            banner = QLabel(f"⚠  {warning}")
-            banner.setWordWrap(True)
-            banner.setStyleSheet(
-                f"background: rgba(245, 165, 36, 0.14); color: {theme.AMBER};"
-                f"border: 1px solid {theme.AMBER}; border-radius: 8px;"
-                "padding: 8px 10px; font-weight: 600;"
-            )
-            layout.addWidget(banner)
+        heading = QLabel("Hvad hedder sangen?")
+        heading.setObjectName("heading")
+        layout.addWidget(heading)
 
         self._title_edit = QLineEdit()
-        self._title_edit.setPlaceholderText("Sangens navn…")
-        font = self._title_edit.font()
-        font.setPointSize(font.pointSize() + 4)
-        self._title_edit.setFont(font)
+        self._title_edit.setPlaceholderText("Sangens navn")
+        self._title_edit.setAccessibleName("Sangens navn")
         if titles:
             completer = QCompleter(titles, self._title_edit)
             completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -152,118 +156,148 @@ class SaveDialog(QDialog):
             self._title_edit.setCompleter(completer)
         layout.addWidget(self._title_edit)
 
+        for notice in self._warnings():
+            layout.addLayout(self._notice_row(notice))
+
         self._balance = BalanceSlider(balance, auto=auto)
-        self._balance.autoChanged.connect(self._sync_auto_hint)
         self._balance.valueChanged.connect(self._sync_auto_hint)
         # Hvad auto gjorde, vises efter prøvelyt, så man kan høre og se det
         self._auto_hint = QLabel("")
-        self._auto_hint.setObjectName("hintLabel")
+        self._auto_hint.setObjectName("muted")
         self._auto_hint.setWordWrap(True)
         self._auto_hint.hide()
         if result.loop_path is not None:
             layout.addWidget(self._balance)
             layout.addWidget(self._auto_hint)
 
-        buttons = QHBoxLayout()
-        delete_btn = QPushButton("Slet optagelse")
-        delete_btn.setObjectName("danger")
-        delete_btn.clicked.connect(self._on_delete)
-        buttons.addWidget(delete_btn)
-        buttons.addStretch(1)
+        length = QLabel(duration_text(result.duration))
+        length.setObjectName("muted")
+        layout.addWidget(length)
 
         if HAS_AUDIO:
-            self._listen_btn = QPushButton("▶  Lyt")
+            self._listen_btn = QPushButton("Lyt først")
+            self._listen_btn.setAutoDefault(False)
             self._listen_btn.setToolTip(
-                "Hør mixet med den valgte balance, før du gemmer"
+                "Hør sangen med den valgte balance, før du gemmer"
             )
             self._listen_btn.clicked.connect(self._on_listen)
-            buttons.addWidget(self._listen_btn)
+            layout.addWidget(self._listen_btn)
         else:
             self._listen_btn = None
 
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        delete_btn = QPushButton("Slet")
+        delete_btn.setAutoDefault(False)
+        delete_btn.clicked.connect(self._on_delete)
+        buttons.addWidget(delete_btn)
         save_btn = QPushButton("Gem")
         save_btn.setObjectName("primary")
         save_btn.setDefault(True)
-        save_btn.setMinimumWidth(110)
         save_btn.clicked.connect(self._on_save)
-        buttons.addWidget(save_btn)
+        buttons.addWidget(save_btn, 1)
         layout.addLayout(buttons)
 
-        self._title_edit.returnPressed.connect(self._on_save)
+        # Enter i titelfeltet rammer Gem, fordi den er standardknappen. Var
+        # feltets returnPressed også koblet på, blev der gemt to gange, og
+        # "Mangler navn" kom frem to gange i træk
         self._title_edit.setFocus()
 
         # Kun bredden må trækkes — højden følger indholdet
-        self.setFixedHeight(self.sizeHint().height())
+        self._fit_height()
 
     # ── Advarsler ──────────────────────────────────────────────────────────
 
-    def _warnings(self) -> list[str]:
+    def _notice_row(self, notice: Notice) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        lamp = QVBoxLayout()
+        lamp.setContentsMargins(0, 4, 0, 0)
+        lamp.addWidget(Lamp(theme.RED if notice.serious else theme.INK_SOFT))
+        lamp.addStretch(1)
+        row.addLayout(lamp)
+        words = QVBoxLayout()
+        words.setSpacing(0)
+        text = QLabel(notice.text)
+        text.setWordWrap(True)
+        words.addWidget(text)
+        if notice.clipped and self._on_tune is not None:
+            button = link_button("Stem mikrofonen")
+            line = QHBoxLayout()
+            line.addWidget(button)
+            line.addStretch(1)
+            words.addLayout(line)
+            button.clicked.connect(lambda: self._tune(button, text))
+        row.addLayout(words, 1)
+        return row
+
+    def _tune(self, button: QPushButton, text: QLabel):
+        self._stop_playback()       # ellers stemmes der efter højttaleren
+        if self._on_tune():
+            text.setText("Stemmen blev forvrænget i denne sang. Mikrofonen er "
+                         "stemt til den næste.")
+            button.hide()
+            self._fit_height()
+
+    def _warnings(self) -> list[Notice]:
         """Alt der er værd at vide, før der gemmes. Måletallene mangler på en
         optagelse gendannet efter et crash — så springes de tjek over."""
         mic, loop = self._result.mic, self._result.loop
         warnings = []
         if self._result.disk_failed:
-            warnings.append(
+            warnings.append(Notice(
                 "Disken svigtede under optagelsen, så sangen kan være "
                 "afkortet. Lyt den igennem, før du gemmer."
-            )
+            ))
         if mic is not None and mic.rms_peak < SILENCE_PEAK:
-            warnings.append(
-                "Stemmen var meget lav eller helt stille under optagelsen — "
-                "tjek mikrofonen, før du gemmer."
-            )
+            warnings.append(Notice(
+                "Stemmen var meget lav eller helt stille under optagelsen. "
+                "Tjek mikrofonen, før du gemmer."
+            ))
         elif mic is not None and mic.clipped_seconds >= CLIPPING_S:
-            # Sample-værdier i loftet: hørbar forvrængning, som hverken
-            # balancen eller normaliseringen kan rette op på bagefter.
+            # Toppene er skåret af i mikrofonen: hørbar forvrængning, som
+            # hverken balancen eller normaliseringen kan rette op på bagefter.
             #
-            # Rådet om balancen kom til efter v1.16.0: appen måler ikke de to
-            # spor mod hinanden, så da der blev skruet ned for mikrofonen,
-            # blev stemmen tilsvarende lavere i den færdige fil. Advarslen
-            # var rigtig, men rådet var kun halvt.
+            # Til og med v1.18.0 var rådet at skrue ned for mikrofonens niveau
+            # i Windows. Men det er en digital dæmpning efter mikrofonen: den
+            # gør lyden svagere og fjerner ikke forvrængningen. Det skal ske
+            # på mikrofonens egen MIC-knap, og det er dét, stemningen gør.
             #
-            # Med auto-balance (v1.18.0) retter mixet selv forholdet. Så ville
-            # rådet om at flytte skyderen give for meget stemme
-            if loop is None:
-                advice = ""     # kun stemmen er optaget: ingen balance
-            elif self._auto_at_start:
-                advice = ("Auto-balancen lægger stemmen på plads over "
-                          "melodien igen: tryk Lyt for at høre det, før du "
-                          "gemmer.")
-            else:
-                advice = ("Stemmen bliver så lavere i forhold til melodien: "
-                          "flyt lydbalancen mod Stemme, og tryk Lyt for at "
-                          "høre forholdet, før du gemmer.")
-            warnings.append(
-                f"Stemmen var så kraftig, at lyden blev forvrænget i "
-                f"{mic.clipped_seconds:.0f} sekunder. Syng lidt længere fra "
-                "mikrofonen, eller skru ned for mikrofonens niveau."
-                + (f" {advice}" if advice else "")
-            )
+            # En stemt mikrofon giver en svagere stemme mod melodien. Med
+            # Auto retter mixet det selv; uden skal balancen flyttes med, og
+            # det råd manglede i v1.16.0
+            advice = "Stem mikrofonen før næste sang."
+            if loop is not None and not self._auto:
+                advice = ("Stem mikrofonen før næste sang, og flyt så "
+                          "lydbalancen mod Stemme.")
+            seconds = max(1, round(mic.clipped_seconds))
+            warnings.append(Notice(
+                f"Stemmen blev forvrænget i {duration_text(seconds)}. "
+                + advice, clipped=True))
         if loop is not None and loop.rms_peak < SILENCE_PEAK:
-            warnings.append(
-                "Melodien var næsten stille — spillede musikken på PC'en?"
-            )
+            warnings.append(Notice(
+                "Melodien var næsten stille. Spillede musikken på PC'en?"
+            ))
         elif loop is not None and loop.tail_silence >= LOOP_TAIL_SILENCE_S \
                 and self._result.duration > LOOP_TAIL_SILENCE_S * 2:
             # Melodien havde signal, men forsvandt undervejs — typisk fordi
             # lyden skiftede til en anden enhed (Bluetooth-hovedtelefoner)
-            warnings.append(
+            warnings.append(Notice(
                 f"Melodien forsvandt de sidste {int(loop.tail_silence)} "
-                "sekunder — skiftede lyden til en anden højttaler undervejs?"
-            )
+                "sekunder. Skiftede lyden til en anden højttaler undervejs?"
+            ))
         if loop is not None and loop.gaps and loop.gaps.seconds >= BIG_GAP_S:
-            warnings.append(
-                f"Melodien tav i alt {loop.gaps.seconds:.0f} sekunder undervejs "
-                "— spillede videoen uafbrudt? Optagelsen er tidsmæssigt "
-                "korrekt, men lyt den igennem."
-            )
+            warnings.append(Notice(
+                f"Melodien tav i alt {loop.gaps.seconds:.0f} sekunder "
+                "undervejs. Spillede videoen uafbrudt? Lyt sangen igennem.",
+                serious=False))
         if self._result.overflows > 0:
-            warnings.append(
-                "Der kan være små hak i optagelsen — PC'en var overbelastet "
-                "undervejs. Lyt den igennem, før du gemmer."
-            )
+            warnings.append(Notice(
+                "Der kan være små hak i optagelsen, fordi PC'en havde travlt. "
+                "Lyt den igennem, før du gemmer.", serious=False))
         if warnings:
-            log.warning("Advarsel ved gem: %s", "; ".join(warnings))
+            log.warning("Advarsel ved gem: %s",
+                        "; ".join(w.text for w in warnings))
         return warnings
 
     # ── Prøvelyt ───────────────────────────────────────────────────────────
@@ -280,9 +314,9 @@ class SaveDialog(QDialog):
             return
 
         self._listen_btn.setEnabled(False)
-        self._listen_btn.setText("…  Mixer")
+        self._listen_btn.setText("Mixer…")
         self._preview_worker = _PreviewWorker(
-            self._result, key[0], self._normalize, key[1], self
+            self._result, key, self._normalize, self._auto, self
         )
         self._preview_key = key
         self._preview_measured = None
@@ -300,13 +334,13 @@ class SaveDialog(QDialog):
         self._sync_auto_hint()
         self._play(path)
 
-    def _current_key(self) -> tuple:
-        return (self._balance.value, self._balance.auto)
+    def _current_key(self) -> float:
+        return self._balance.value
 
     def _sync_auto_hint(self, *_):
         """Teksten om, hvad Auto gjorde, hører til det mix, man hørte. Den
-        vises kun, når skyderen og Auto står, som da der blev mixet, og
-        kommer igen, når de stilles tilbage, eller mixet afspilles igen."""
+        vises kun, når skyderen står, som da der blev mixet, og kommer igen,
+        når den stilles tilbage, eller mixet afspilles igen."""
         text = None
         if self._preview_measured is not None \
                 and self._preview_key == self._current_key():
@@ -331,7 +365,7 @@ class SaveDialog(QDialog):
         if self._leaving:
             return
         self._listen_btn.setEnabled(True)
-        self._listen_btn.setText("▶  Lyt")
+        self._listen_btn.setText("Lyt først")
         self._preview_key = None
         self._preview_measured = None
         self._sync_auto_hint()
@@ -352,9 +386,9 @@ class SaveDialog(QDialog):
         if self._listen_btn is None:
             return
         if state == QMediaPlayer.PlayingState:
-            self._listen_btn.setText("⏹  Stop")
+            self._listen_btn.setText("Stop")
         else:
-            self._listen_btn.setText("▶  Lyt")
+            self._listen_btn.setText("Lyt først")
 
     def _stop_playback(self):
         if self._player is not None:
@@ -371,16 +405,16 @@ class SaveDialog(QDialog):
                          icon=QMessageBox.Warning)
             self._title_edit.setFocus()
             return
-        self._finish(("save", title, self._balance.value, self._balance.auto))
+        self._finish(("save", title, self._balance.value))
 
     def _on_delete(self):
         answer = show_message(
             self, "Slet optagelse",
             "Er du sikker på, at optagelsen skal slettes?",
-            icon=QMessageBox.Question, buttons=("Ja", "Nej"),
-            default="Nej", escape="Nej",
+            icon=QMessageBox.Question, buttons=("Slet", "Behold"),
+            default="Behold", escape="Behold",
         )
-        if answer == "Ja":
+        if answer == "Slet":
             self._finish(("delete",))
 
     # Så længe ventes der på et prøvelyt-mix, der er bedt om at stoppe.

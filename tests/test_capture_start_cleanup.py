@@ -159,3 +159,88 @@ def test_dev_backend_failure_closes_writer_and_stream(tmp_path, fail_on):
     assert backend._stream is None
     assert all(s.closed for s in backend._sd.streams)
     _assert_clean(backend, tmp_path)
+
+
+# ── Stemning: lyt uden at optage ───────────────────────────────────────────
+
+
+def _feed_callback(backend):
+    """Fang callbacken, som den falske PyAudio ellers smider væk."""
+    seen = {}
+    real_open = backend._pa.open
+
+    def open_(**kwargs):
+        seen.setdefault("callback", kwargs["stream_callback"])
+        seen["device"] = kwargs["input_device_index"]
+        return real_open(**kwargs)
+    backend._pa.open = open_
+    return seen
+
+
+def test_windows_monitor_only_opens_the_microphone_and_writes_nothing(tmp_path):
+    stream = FakeStream()
+    backend = _windows_backend([stream])
+    seen = _feed_callback(backend)
+    backend.mic_ceiling = 0.5
+    backend.start_monitor()
+    assert stream.started and seen["device"] == 0
+    assert backend.writers == [] and backend.mic_path is None
+
+    seen["callback"](b"\x00\x20" * 1024, 1024, None, 0)     # 0x2000 = 0,25
+    assert backend.read_mic_levels().peak == pytest.approx(0.25)
+    assert backend.read_mic_levels().ceiling == 0.5
+    assert backend.mic_bytes == 2048
+
+    assert backend.stop_monitor() == 0.5
+    assert stream.closed and backend._streams == []
+    assert backend.read_mic_levels().peak == 0.0
+    assert os.listdir(tmp_path) == []
+
+
+def test_windows_monitor_failure_leaves_nothing_open():
+    stream = FakeStream(fail_start=True)
+    backend = _windows_backend([stream, FakeStream(), FakeStream(), FakeStream()])
+    with pytest.raises(OSError):
+        backend.start_monitor()
+    assert stream.closed and backend._streams == [] and backend.monitor is None
+
+
+def test_dev_monitor_opens_and_closes():
+    backend = _DevBackend.__new__(_DevBackend)
+    _Backend.__init__(backend)
+    backend._sd = FakeSoundDevice(None)
+    backend._mic_name = None
+    backend._stream = None
+    backend.start_monitor()
+    assert backend.writers == []
+    backend.stop_monitor()
+    assert backend._stream is None and backend._sd.streams[0].closed
+
+
+def test_recorder_refuses_to_monitor_while_recording(tmp_path):
+    """Stemmes der midt i en optagelse, ville stop_monitor lukke optagelsens
+    streams."""
+    rec = capture.DualRecorder.__new__(capture.DualRecorder)
+    rec._backend = _windows_backend([FakeStream(), FakeStream(), FakeStream()])
+    rec._start_time = None
+    rec._duration = 0.0
+    rec.start(str(tmp_path))
+    with pytest.raises(capture.CaptureError):
+        rec.start_monitor()
+    assert len(rec._backend._streams) == 2
+    rec.stop()
+
+
+def test_ceiling_found_while_tuning_is_used_in_the_next_recording(tmp_path):
+    rec = capture.DualRecorder.__new__(capture.DualRecorder)
+    rec._backend = _windows_backend(
+        [FakeStream(), FakeStream(), FakeStream(), FakeStream()])
+    rec._start_time = None
+    rec._duration = 0.0
+    rec.start_monitor()
+    rec._backend.monitor.ceiling = 0.4
+    assert rec.stop_monitor() == 0.4
+    rec.start(str(tmp_path))
+    assert rec.read_mic_levels().ceiling == 0.4
+    assert rec._backend.loop_writer.ceiling == 1.0
+    rec.stop()

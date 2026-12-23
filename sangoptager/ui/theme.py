@@ -1,17 +1,25 @@
-"""Designsystem: mørkt tema, farvepalette, global stylesheet og app-ikon.
+"""Designsystem: farver, skrift, global stylesheet og app-ikon.
 
 Alt styles centralt herfra, så dialoger og widgets ser ens ud uden lokale
 stylesheets spredt i koden. Widgets med særlige roller markeres med
-setObjectName ("primary", "danger", "ghost", "titleLabel", ...).
+setObjectName ("primary", "link", "heading", "muted", ...).
+
+Farverne betyder noget, og de betyder altid det samme:
+  - Blå er det, der kan trykkes på som det næste.
+  - Grøn er kun til "niveauet passer".
+  - Rød er kun til forvrængning og fejl, og til den lille optagelampe.
+En farve står aldrig alene. Der er altid et ord ved siden af, så appen også
+kan bruges af en, der ikke kan skelne rød fra grøn.
 """
 
 from __future__ import annotations
 
-import math
+import os
 
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import (
     QColor,
+    QFontDatabase,
     QIcon,
     QLinearGradient,
     QPainter,
@@ -20,266 +28,205 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication
 
-# ── Palette ──────────────────────────────────────────────────────────────────
+from ..logsetup import log
 
-BG        = "#121417"   # vinduesbaggrund
-SURFACE   = "#1b1f24"   # kort/paneler
-SURFACE_2 = "#22272e"   # hævede elementer (inputs, knapper)
-BORDER    = "#2c333c"
-TEXT      = "#e8eaed"
-SUBTEXT   = "#8b95a1"
-ACCENT    = "#4c8dff"   # primær handling (Gem)
-RED       = "#e5484d"   # optagelse
-AMBER     = "#f5a524"   # afventer handling
-GREEN     = "#30c463"   # meter
-YELLOW    = "#f1c40f"   # meter
-CLIP      = "#ff2d2d"   # meter: signalet er klippet
-
-# ── Niveaumeter-skala ────────────────────────────────────────────────────────
+# ── Farver ───────────────────────────────────────────────────────────────────
 #
-# Bjælken er inddelt i dB som på et rigtigt studiemeter, ikke i lineær
-# amplitude. Det gør både farverne og dB-udlæsningen til noget man kan regne
-# med: står stregen på -6, er der 6 dB til loftet.
-#
-# Farverne ligger på de sædvanlige peak-tærskler — grønt indtil -12 dB, gult
-# derfra, rødt fra -6 dB og op. De gælder peak-stregen; bjælkens fyld er RMS
-# og ligger naturligt 12-15 dB lavere for en stemme.
+# Alle par af tekst og bund herunder har mindst 4,5:1 i kontrast (WCAG AA);
+# tests/test_theme.py regner efter.
 
-METER_FLOOR_DB = -60.0
-METER_GRADIENT_DB = ((-60.0, GREEN), (-15.0, GREEN), (-12.0, YELLOW), (-6.0, RED))
-# Streger på den tomme del af bjælken ved farveskiftene. Uden dem kan man kun
-# se skalaen dér, hvor der allerede er udslag — og peak-stregen ville stå på
-# bar bund uden noget at aflæses imod.
-METER_TICKS_DB = (-12.0, -6.0)
+BG       = "#f0f4f9"   # vinduet
+PANEL    = "#fcfdff"   # knapper, felter og målerens tomme felter
+INK      = "#19263f"   # tekst, og niveauet når det hverken passer eller klipper
+INK_SOFT = "#4c586f"   # hjælpetekst
+LINE     = "#cbd1dd"   # tynde streger, der ikke bærer betydning
+EDGE     = "#7886a0"   # kanten på felter, der kan skrives i (3:1 mod bunden)
+BLUE     = "#214a9b"   # handlinger
+BLUE_HOVER = "#2b58b1"
+BLUE_DOWN  = "#1a3c80"
+ON_BLUE  = "#fafcff"
+GREEN    = "#33742d"
+RED      = "#c51b32"
+HOVER    = "#e4ebf5"   # lyse knapper under musen
+SELECTED = "#dbe5f5"
+
+RADIUS = 12
+
+# ── Skrift ───────────────────────────────────────────────────────────────────
+
+FONT_FAMILY = "Atkinson Hyperlegible Next"
+FONT_FILES = ("AtkinsonHyperlegibleNext-Regular.ttf",
+              "AtkinsonHyperlegibleNext-Bold.ttf")
+_FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+
+_loaded: list[str] = []
 
 
-def meter_position_db(db: float) -> float:
-    """0..1-position på bjælken for et niveau i dBFS. 0 dB = helt ude."""
-    return min(1.0, max(0.0, 1.0 - db / METER_FLOOR_DB))
-
-
-def meter_position(level: float) -> float:
-    """0..1-position på bjælken for et lineært niveau 0..1."""
-    if level <= 0.0:
-        return 0.0
-    return meter_position_db(20.0 * math.log10(level))
-
-
-METER_GRADIENT = tuple((meter_position_db(db), color)
-                       for db, color in METER_GRADIENT_DB)
+def load_fonts() -> list[str]:
+    """Indlæs den medfølgende skrift. Returnerer de filer, der ikke kunne
+    indlæses; så bruges Segoe UI i stedet, og appen virker stadig."""
+    failed = []
+    for name in FONT_FILES:
+        if name in _loaded:
+            continue
+        if QFontDatabase.addApplicationFont(os.path.join(_FONT_DIR, name)) < 0:
+            failed.append(name)
+        else:
+            _loaded.append(name)
+    if failed:
+        log.warning("Skriften kunne ikke indlæses: %s", ", ".join(failed))
+    return failed
 
 
 QSS = f"""
 * {{
-    color: {TEXT};
-    font-family: "Segoe UI", "SF Pro Text", "Helvetica Neue", sans-serif;
-    font-size: 13px;
-}}
-QMainWindow, QDialog {{
-    background: {BG};
-}}
-QWidget#card {{
-    background: {SURFACE};
-    border: 1px solid {BORDER};
-    border-radius: 12px;
-}}
-QLabel {{
-    background: transparent;
-}}
-QLabel#titleLabel {{
+    color: {INK};
+    font-family: "{FONT_FAMILY}", "Segoe UI", "Helvetica Neue", sans-serif;
     font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.5px;
 }}
-QLabel#deviceLabel, QLabel#hintLabel {{
-    color: {SUBTEXT};
-    font-size: 11px;
-}}
-QLabel#versionLabel {{
-    color: {SUBTEXT};
-    font-family: "Consolas", "Menlo", "SF Mono", monospace;
-    font-size: 11px;
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
-    border-radius: 6px;
-    padding: 2px 7px;
-}}
-QLabel#timerLabel {{
-    font-family: "Consolas", "Menlo", "SF Mono", monospace;
-    font-size: 40px;
-    font-weight: 300;
-    color: {TEXT};
-}}
-QLabel#meterName {{
-    color: {SUBTEXT};
-    font-size: 12px;
-    font-weight: 600;
-}}
-QLabel#meterDb {{
-    color: {SUBTEXT};
-    font-family: "Consolas", "Menlo", "SF Mono", monospace;
-    font-size: 11px;
-}}
-QLabel#balanceValue {{
-    color: {SUBTEXT};
-    font-family: "Consolas", "Menlo", "SF Mono", monospace;
-    font-size: 11px;
-}}
+QMainWindow, QDialog, QMessageBox {{ background: {BG}; }}
+QLabel {{ background: transparent; }}
+QLabel#appName {{ font-weight: 700; }}
+QLabel#muted {{ color: {INK_SOFT}; }}
+QLabel#heading {{ font-size: 22px; font-weight: 700; }}
+QLabel#strong {{ font-weight: 700; }}
 
 QPushButton {{
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
-    border-radius: 8px;
-    padding: 8px 18px;
-    font-weight: 600;
+    background: {PANEL};
+    border: 1px solid {LINE};
+    border-radius: {RADIUS}px;
+    padding: 11px 18px;
+    font-weight: 700;
 }}
-QPushButton:hover {{ background: #2a3038; }}
-QPushButton:pressed {{ background: #1e232a; }}
-QPushButton:disabled {{ color: {SUBTEXT}; background: {SURFACE}; }}
+QPushButton:hover {{ background: {HOVER}; }}
+QPushButton:pressed {{ background: {SELECTED}; }}
+QPushButton:focus {{ border: 2px solid {BLUE}; padding: 10px 17px; }}
+QPushButton:disabled {{ color: {INK_SOFT}; background: {BG}; }}
 
 QPushButton#primary {{
-    background: {ACCENT};
-    border: none;
-    color: white;
+    background: {BLUE};
+    border: 1px solid {BLUE};
+    color: {ON_BLUE};
 }}
-QPushButton#primary:hover {{ background: #659cff; }}
-QPushButton#primary:pressed {{ background: #3f7ae0; }}
+QPushButton#primary:hover {{ background: {BLUE_HOVER}; }}
+QPushButton#primary:pressed {{ background: {BLUE_DOWN}; }}
+QPushButton#primary:focus {{ border: 2px solid {INK}; }}
+QPushButton#primary:disabled {{
+    background: {BG}; border-color: {LINE}; color: {INK_SOFT};
+}}
 
-QPushButton#danger {{
-    background: transparent;
-    border: 1px solid {BORDER};
-    color: {RED};
-}}
-QPushButton#danger:hover {{ background: rgba(229, 72, 77, 0.12); border-color: {RED}; }}
-
-QPushButton#autoToggle {{
-    background: transparent;
-    border: 1px solid {BORDER};
-    border-radius: 9px;
-    padding: 1px 9px;
-    color: {SUBTEXT};
-    font-size: 11px;
-}}
-QPushButton#autoToggle:hover {{ border-color: {SUBTEXT}; color: {TEXT}; }}
-QPushButton#autoToggle:checked {{
-    background: rgba(76, 141, 255, 0.16);
-    border-color: {ACCENT};
-    color: {ACCENT};
-}}
-QPushButton#autoToggle:checked:hover {{ background: rgba(76, 141, 255, 0.26); }}
-
-QPushButton#gear {{
+QPushButton#link {{
     background: transparent;
     border: none;
-    border-radius: 8px;
-    font-size: 16px;
-    color: {SUBTEXT};
-    padding: 4px;
+    border-radius: 0;
+    padding: 9px 0;
+    font-weight: 400;
+    text-decoration: underline;
 }}
-QPushButton#gear:hover {{ background: {SURFACE_2}; color: {TEXT}; }}
+QPushButton#link:hover, QPushButton#link:pressed {{
+    background: transparent; color: {BLUE};
+}}
+QPushButton#link:focus {{
+    border: none; border-bottom: 2px solid {BLUE}; padding: 9px 0 7px 0;
+    color: {BLUE};
+}}
+QPushButton#link:disabled {{
+    background: transparent; color: {INK_SOFT}; text-decoration: none;
+}}
+QPushButton::menu-indicator {{ image: none; width: 0; }}
 
 QLineEdit {{
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
-    border-radius: 8px;
-    padding: 8px 10px;
-    selection-background-color: {ACCENT};
+    background: white;
+    border: 1px solid {EDGE};
+    border-radius: {RADIUS}px;
+    padding: 11px 13px;
+    font-size: 18px;
+    selection-background-color: {BLUE};
+    selection-color: {ON_BLUE};
+    placeholder-text-color: {INK_SOFT};
 }}
-QLineEdit:focus {{ border-color: {ACCENT}; }}
+QLineEdit:focus {{ border: 2px solid {BLUE}; padding: 10px 12px; }}
 
-QComboBox {{
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
-    border-radius: 8px;
-    padding: 7px 10px;
-}}
-QComboBox:hover {{ border-color: {SUBTEXT}; }}
-QComboBox::drop-down {{ border: none; width: 24px; }}
-QComboBox::down-arrow {{
-    image: none;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 6px solid {SUBTEXT};
-    margin-right: 8px;
-}}
-QComboBox QAbstractItemView {{
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
-    selection-background-color: {ACCENT};
+QAbstractItemView, QMenu {{
+    background: white;
+    border: 1px solid {EDGE};
+    selection-background-color: {SELECTED};
+    selection-color: {INK};
     outline: none;
 }}
+QMenu {{ padding: 6px; }}
+QMenu::item {{ padding: 9px 22px 9px 30px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {SELECTED}; }}
+QMenu::indicator {{ left: 8px; width: 14px; height: 14px; }}
 
 QSlider::groove:horizontal {{
     height: 6px;
     border-radius: 3px;
-    background: {SURFACE_2};
-    border: 1px solid {BORDER};
+    background: {EDGE};
 }}
 QSlider::handle:horizontal {{
-    width: 16px;
-    height: 16px;
-    margin: -6px 0;
-    border-radius: 8px;
-    background: {TEXT};
-    border: 2px solid {BG};
+    width: 24px;
+    height: 24px;
+    margin: -9px 0;
+    border-radius: 12px;
+    background: {BLUE};
 }}
-QSlider::handle:horizontal:hover {{ background: white; }}
+QSlider::handle:horizontal:hover {{ background: {BLUE_HOVER}; }}
+QSlider::handle:horizontal:focus {{ border: 2px solid {INK}; width: 20px; height: 20px; }}
 
-QWidget#updateBanner {{
-    background: rgba(76, 141, 255, 0.12);
-    border: 1px solid {ACCENT};
-    border-radius: 10px;
-}}
-QLabel#updateLabel {{
-    color: {TEXT};
-    font-weight: 600;
-}}
-
-QCheckBox {{ spacing: 8px; }}
+QCheckBox {{ spacing: 12px; padding: 7px 0; }}
 QCheckBox::indicator {{
-    width: 18px;
-    height: 18px;
-    border-radius: 5px;
-    border: 1px solid {BORDER};
-    background: {SURFACE_2};
+    width: 20px; height: 20px;
+    border: 1px solid {EDGE}; border-radius: 5px; background: white;
 }}
-QCheckBox::indicator:hover {{ border-color: {SUBTEXT}; }}
-QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+QCheckBox::indicator:hover {{ border-color: {BLUE}; }}
+QCheckBox::indicator:checked {{ background: {BLUE}; border-color: {BLUE}; }}
+QCheckBox:focus {{ text-decoration: underline; }}
 
-QStatusBar {{
-    background: {SURFACE};
-    border-top: 1px solid {BORDER};
-    color: {SUBTEXT};
-    font-size: 12px;
+QWidget#banner {{
+    background: {PANEL};
+    border: 1px solid {LINE};
+    border-radius: {RADIUS}px;
 }}
-QStatusBar::item {{ border: none; }}
+QWidget#songRow {{ border-bottom: 1px solid {LINE}; }}
+QScrollArea, QWidget#plain {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ background: transparent; width: 14px; margin: 2px; }}
+QScrollBar::handle:vertical {{
+    background: {EDGE}; border-radius: 5px; min-height: 36px;
+}}
+QScrollBar::add-line, QScrollBar::sub-line,
+QScrollBar::add-page, QScrollBar::sub-page {{ background: none; height: 0; }}
 
-QMessageBox, QInputDialog {{ background: {SURFACE}; }}
 QToolTip {{
-    background: {SURFACE_2};
-    color: {TEXT};
-    border: 1px solid {BORDER};
-    padding: 4px 8px;
+    background: {PANEL};
+    color: {INK};
+    border: 1px solid {EDGE};
+    padding: 5px 8px;
 }}
 """
 
 
 def apply_theme(app: QApplication) -> None:
     app.setStyle("Fusion")
+    # Uden dette tegner Windows en mørk titellinje om det lyse vindue, når
+    # computeren står i mørk tilstand
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):
+        hints.setColorScheme(Qt.ColorScheme.Light)
+    load_fonts()
 
     palette = QPalette()
-    palette.setColor(QPalette.Window, QColor(BG))
-    palette.setColor(QPalette.WindowText, QColor(TEXT))
-    palette.setColor(QPalette.Base, QColor(SURFACE_2))
-    palette.setColor(QPalette.AlternateBase, QColor(SURFACE))
-    palette.setColor(QPalette.Text, QColor(TEXT))
-    palette.setColor(QPalette.Button, QColor(SURFACE_2))
-    palette.setColor(QPalette.ButtonText, QColor(TEXT))
-    palette.setColor(QPalette.Highlight, QColor(ACCENT))
-    palette.setColor(QPalette.HighlightedText, QColor("white"))
-    palette.setColor(QPalette.PlaceholderText, QColor(SUBTEXT))
-    palette.setColor(QPalette.ToolTipBase, QColor(SURFACE_2))
-    palette.setColor(QPalette.ToolTipText, QColor(TEXT))
+    for role, color in (
+        (QPalette.Window, BG), (QPalette.WindowText, INK),
+        (QPalette.Base, "#ffffff"), (QPalette.AlternateBase, PANEL),
+        (QPalette.Text, INK), (QPalette.Button, PANEL),
+        (QPalette.ButtonText, INK), (QPalette.Highlight, BLUE),
+        (QPalette.HighlightedText, ON_BLUE),
+        (QPalette.PlaceholderText, INK_SOFT),
+        (QPalette.ToolTipBase, PANEL), (QPalette.ToolTipText, INK),
+        (QPalette.Accent, BLUE),
+    ):
+        palette.setColor(role, QColor(color))
     app.setPalette(palette)
     app.setStyleSheet(QSS)
     app.setWindowIcon(make_app_icon())

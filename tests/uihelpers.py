@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication
 from sangoptager.audio.capture import (
     LOOP_FILENAME,
     MIC_FILENAME,
+    Levels,
     RecordingResult,
     TrackStats,
 )
@@ -73,11 +74,18 @@ class StubRecorder:
 
     instances: list = []
     fail_start: list = []
+    fail_monitor: list = []
+    # Måletallene på det spor, stop() leverer for stemmen
+    mic_stats: dict = {}
 
-    def __init__(self, mic_name=None, loop_name=None):
+    def __init__(self, mic_name=None, loop_name=None, mic_ceiling=1.0):
         self.has_loopback = True
-        self.mic_levels = (0.1, 0.3, False)
-        self.loop_levels = (0.1, 0.3, False)
+        self.mic_label = "Mikrofon (Testmikrofon)"
+        self.loop_label = "Højttalere (Testlydkort)"
+        self.mic_ceiling = mic_ceiling
+        self.mic_levels = Levels(0.1, 0.25)          # -12 dB: passer
+        self.loop_levels = Levels(0.1, 0.3)
+        self.monitoring = False
         self.mic_bytes = 0
         self.disk_failed = False
         self.out_dir = None
@@ -88,6 +96,21 @@ class StubRecorder:
 
     def device_summary(self):
         return "Mikrofon: Testmikrofon  ·  Melodi: Testhøjttaler"
+
+    def read_mic_levels(self):
+        return self.mic_levels
+
+    def read_loop_levels(self):
+        return self.loop_levels
+
+    def start_monitor(self):
+        if StubRecorder.fail_monitor:
+            raise StubRecorder.fail_monitor.pop(0)
+        self.monitoring = True
+
+    def stop_monitor(self):
+        self.monitoring = False
+        return self.mic_levels.ceiling
 
     def list_mics(self):
         return []
@@ -107,6 +130,8 @@ class StubRecorder:
         if self.out_dir is None:
             return RecordingResult(None, None, 0.0)
         result = make_result(self.out_dir)
+        for key, value in StubRecorder.mic_stats.items():
+            setattr(result.mic, key, value)
         self.out_dir = None
         return result
 
@@ -145,8 +170,9 @@ class FakeSaveDialog:
     opened: list = []
 
     def __init__(self, result, balance, normalize, titles=None, parent=None,
-                 auto=False):
+                 auto=False, on_tune=None):
         self.result = result
+        self.on_tune = on_tune
         self.balance = balance
         self.auto = auto
         self.result_action = None
@@ -215,6 +241,8 @@ def window(qapp, home, messages, monkeypatch):
     from sangoptager.ui import main_window as mw
     StubRecorder.instances = []
     StubRecorder.fail_start = []
+    StubRecorder.fail_monitor = []
+    StubRecorder.mic_stats = {}
     FakeSaveDialog.actions = []
     FakeSaveDialog.opened = []
     fake_mix = FakeMix()

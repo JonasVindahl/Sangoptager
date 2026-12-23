@@ -98,7 +98,7 @@ def test_loud_but_clean_signal_is_not_clipping(tmp_path):
     writer.write(_sine_buffer(0.89))
     assert writer.max_peak > 0.85
     assert writer.clipped_seconds == 0.0
-    assert writer.levels.clipping is False
+    assert writer.read_levels().clipping is False
     writer.close()
 
 
@@ -109,16 +109,16 @@ def test_clipping_is_detected_and_held(tmp_path):
     assert writer.max_peak == pytest.approx(1.0)
     assert writer.clipped_seconds == pytest.approx(0.5, abs=0.01)
     # Holdet er hele pointen: en buffer varer 23 ms, UI'et kigger hver 80 ms
-    assert writer.levels.clipping is True
+    assert writer.read_levels().clipping is True
     writer.close()
 
 
 def test_clip_hold_expires_but_the_measurement_stays(tmp_path):
     writer = _WavWriter(str(tmp_path / "c.wav"), channels=1, rate=44100)
     writer.write(_clipped_sine())
-    assert writer.levels.clipping is True
+    assert writer.read_levels().clipping is True
     writer._clip_until = time.monotonic() - 0.001  # holdet er løbet ud
-    assert writer.levels.clipping is False
+    assert writer.read_levels().clipping is False
     assert writer.clipped_seconds > 0.0            # men det skete
     writer.close()
 
@@ -131,7 +131,7 @@ def test_rms_and_peak_are_tracked_side_by_side(tmp_path):
     peaks = (writer.max_level, writer.max_peak)
     writer.write(bytes(4096))
     assert (writer.max_level, writer.max_peak) == peaks
-    assert writer.levels.rms < writer.max_level    # udjævningen falder af
+    assert writer.read_levels().rms < writer.max_level    # udjævningen falder af
     writer.close()
 
 

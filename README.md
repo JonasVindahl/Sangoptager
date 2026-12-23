@@ -9,35 +9,92 @@ så det eksisterende bibliotek ikke knækker.
 ## Sådan bruges den
 
 1. Åbn **Sangoptager** — vinduet ligger altid øverst.
-2. Start melodien på PC'en, tryk **● Optag** og syng.
-   De to niveaumetre (*Stemme* og *Melodi*) viser at begge kilder har signal.
-3. Tryk **■ Stop** → skriv sangens navn → **Gem** (eller **Slet optagelse**).
-4. Filen lander i `<sync-mappe>\ÅÅÅÅ-MM\` og synkroniseres af Nextcloud/Syncthing.
+2. Første gang, og når appen beder om det: tryk **Stem mikrofonen**, syng det
+   kraftigste sted i sangen, og drej på mikrofonens MIC-knap, til der står
+   **Passer**.
+3. Start melodien på PC'en, tryk **Optag** og syng. Under uret står der, hvordan
+   stemmen ligger, og om melodien spiller.
+4. Tryk **Stop** → skriv sangens navn → **Gem** (eller **Slet**).
+5. Filen lander i `<sync-mappe>\ÅÅÅÅ-MM\` og synkroniseres af Nextcloud/Syncthing.
 
-Lydbalancen kan justeres både under optagelsen og i gem-dialogen — mixet sker
-først når der trykkes Gem. Med **Auto** slået til (standard fra v1.18.0)
-lægger appen selv stemmen over melodien, og skyderen finjusterer derfra; se
-*Auto-balance* nedenfor. **▶ Lyt** i gem-dialogen afspiller mixet med den
-valgte balance, før der gemmes. Var stemmen eller melodien nær-stille under
-optagelsen (glemt mikrofon, musikken spillede ikke), eller blev stemmen så
-kraftig at lyden blev forvrænget, advarer dialogen, før der gemmes. Alle sange loudness-normaliseres (EBU R128, kan slås fra i ⚙),
-så afspilningslisten ikke hopper i lydstyrke. Crasher noget undervejs, ligger
-de rå spor stadig klar, og appen tilbyder at gemme dem næste gang den åbnes.
-Mellemrumstasten starter/stopper også optagelsen. Titel-feltet foreslår
-eksisterende sangtitler fra biblioteket, mens der skrives. Forsvinder
-mikrofonen midt i en optagelse (USB/Bluetooth), advarer statuslinjen efter
+Lydbalancen står i gem-dialogen — mixet sker først, når der trykkes Gem. Med
+**Auto-balance** slået til (standard fra v1.18.0) lægger appen selv stemmen
+over melodien, og skyderen finjusterer derfra; se *Auto-balance* nedenfor.
+**Lyt først** afspiller mixet med den valgte balance, før der gemmes. Var
+stemmen eller melodien nær-stille under optagelsen (glemt mikrofon, musikken
+spillede ikke), eller blev stemmen forvrænget, siger dialogen det, før der
+gemmes. Alle sange loudness-normaliseres (EBU R128, kan slås fra under
+Indstillinger), så afspilningslisten ikke hopper i lydstyrke. Crasher noget
+undervejs, ligger de rå spor stadig klar, og appen tilbyder at gemme dem næste
+gang den åbnes. Mellemrumstasten starter/stopper også optagelsen. Titel-feltet
+foreslår eksisterende sangtitler fra biblioteket, mens der skrives. Forsvinder
+mikrofonen midt i en optagelse (USB/Bluetooth), siger hovedvinduet det efter
 2 sekunder; forsvinder **melodien** undervejs — typisk fordi lyden skiftede
 til en anden højttaler — nævner gem-dialogen det bagefter. Er der under
 500 MB fri diskplads, spørger appen inden optagelsen, og svigter disken
-midt i det hele, siger statuslinjen til med det samme. Appen kan kun køre i
+midt i det hele, siger hovedvinduet til med det samme. Appen kan kun køre i
 én instans — endnu et dobbeltklik fronter bare det åbne vindue.
 Fejlsøgning: `%APPDATA%\Sangoptager\app.log`.
+
+## Stem mikrofonen (fra v1.19.0)
+
+Forvrænget lyd kan ikke reddes bagefter. Den opstår i mikrofonen, når der
+synges kraftigere, end dens A/D-omsætter kan måle, og det bestemmes af
+mikrofonens egen **MIC-knap** (på Samson G-Track Pro den øverste af de tre).
+Til og med v1.18.0 var rådet at skrue ned for mikrofonens niveau i Windows.
+Det er en digital dæmpning efter mikrofonen: lyden bliver svagere, og
+forvrængningen bliver siddende.
+
+Stemningen virker som en guitarstemmer. Måleren har tre felter, *for lavt*,
+*passer* og *for højt*, og teksten siger, hvilken vej knappen skal drejes.
+Passer betyder, at de højeste toppe ligger **9-18 dB under loftet**. Når det
+har passet i tre sekunder i alt, er mikrofonen stemt, og det bliver stående,
+selv om der holdes en pause. Datoen vises i hovedvinduet. Blev en sang
+forvrænget i mere end et sekund, står der *skal stemmes*, og gem-dialogen har
+en knap til det.
+
+Under optagelsen viser den samme måler, hvordan stemmen ligger. Her er rådet
+ved forvrængning **"gå lidt tilbage"** og aldrig at dreje på knappen: Auto-
+balancen flytter hele sangen med ét tal, så et skift på knappen midt i sangen
+ville kunne høres.
+
+**Forvrængning med sænket Windows-niveau:** Er niveauet i Windows skruet ned
+til fx 50 %, når de afskårne toppe aldrig op på fuld skala, og et tjek på 0 dB
+ser dem ikke. Appen leder derfor efter toppe, der er *flade*: mindst fem
+samples i træk på samme højeste værdi. Den højde er mikrofonens reelle loft,
+og måleren regnes i forhold til det. Loftet huskes til næste sang og glemmes,
+når der vælges en anden mikrofon. At G-Track Pro'en opfører sig sådan, er
+udledt af, hvordan Windows' lydstyring virker, og prøvet på syntetisk lyd. Det
+er ikke målt på selve mikrofonen.
+
+Måleren viste til og med v1.18.0 to bjælker med dB-tal, farveskift og `KLIP`.
+Den krævede, at man vidste, hvad -6 dB betyder, og den sagde ikke, hvad man
+skulle gøre ved det.
+
+## Rapportér en dårlig optagelse (fra v1.19.0)
+
+**Optagelser** nederst i hovedvinduet er listen over det, der er optaget. Ud
+for hver sang er der en knap, **Rapportér**: sæt kryds ved det, der var galt,
+eller skriv det, og tryk Send. Appen lægger så en mappe i
+`<sync-mappe>\_rapporter\` med de rå spor, MP3'en, `info.json`, loggen og en
+`rapport.txt`.
+
+Appen sender ikke selv noget. Det er synkroniseringen, der i forvejen flytter
+sangene, der tager rapporten med, så der er ingen server, konto eller
+adgangskode, der kan holde op med at virke. Mappen har en tom `.ndignore`, så
+Navidrome ikke viser de rå spor som sange. Der kommer ingen besked, når en
+rapport er landet: man skal selv kigge i mappen.
+
+Læg aldrig en rapport i GitHub-repoet. Det er offentligt, og en rapport
+rummer en privat optagelse.
+
+## Sådan virker det
 
 **En optagelse går ikke tabt:** Fra Stop og til sangen ligger i sync-mappen,
 er der ingen vej, hvor optagelsen forsvinder af sig selv.
 
-- Fejler gemmet, uanset årsag, bliver optagelsen liggende, knappen bliver gul
-  ("Gem eller slet optagelsen"), og en kopi af de rå spor lægges i arkivet i
+- Fejler gemmet, uanset årsag, bliver optagelsen liggende, knappen skifter
+  til "Gem eller slet", og en kopi af de rå spor lægges i arkivet i
   en mappe mærket `IKKE GEMT`. De kopier ryddes aldrig automatisk.
 - Lukkes vinduet midt i en optagelse, stoppes den først, og gem-dialogen
   kommer frem. Lukkes det, mens der gemmes, gør gemmet sig færdigt, og vinduet
@@ -52,8 +109,10 @@ er der ingen vej, hvor optagelsen forsvinder af sig selv.
 - To tryk på Optag/Stop inden for 0,4 sekund tæller som ét, og en holdt
   mellemrumstast gentager ikke. Tidligere kunne et dobbelttryk starte og
   stoppe en optagelse på under et sekund.
-- Lydbalancen i hovedvinduet flytter sig ikke med musehjulet eller
-  Home/End/PgUp/PgDn, så den ikke ændres ved et uheld, mens der scrolles.
+- Lydbalancen flytter sig ikke med musehjulet eller Home/End/PgUp/PgDn, så den
+  ikke ændres ved et uheld, mens der scrolles.
+- Stemmes mikrofonen fra gem-dialogen, røres den ventende optagelse ikke, heller
+  ikke hvis mikrofonen ikke kan åbnes.
 
 **Normalisering:** Ved gem måles stemmen, melodien og hele mixet (EBU R128) i
 ét gennemløb, og mixet får derefter **én fast forstærkning**, så det rammer
@@ -81,9 +140,12 @@ den uden forstærkning i stedet for at fejle, og en næsten tavs optagelse
 løftes højst 24 dB. Fejler ffmpeg, står returkoden og hele fejlteksten i
 `app.log`.
 
-**Auto-balance (fra v1.18.0):** Knappen **Auto** ved lydbalancen slår den til
-og fra, både i hovedvinduet og i gem-dialogen. Den er slået til som standard,
-også i en installation, der opdateres fra en ældre version, og valget huskes.
+**Auto-balance (fra v1.18.0):** Slås til og fra under Indstillinger. (I v1.18.0
+sad der en Auto-knap ved lydbalancen; skyderen og knappen er flyttet, så
+hovedvinduet kun viser det, der skal bruges, mens der synges.) Den er slået til
+som standard, også i en installation, der opdateres fra en ældre version, og
+valget huskes. Skiftes der, sættes skyderen på midten, for den betyder noget
+andet med Auto end uden.
 Ved opdateringen sættes skyderen på midten, hvis den stod et andet sted: en
 gammel balance var en kompensation uden Auto og ville ellers blive lagt oven i
 det, Auto finder.
@@ -102,45 +164,21 @@ instrumentalt intro eller outro påvirker derfor ikke resultatet. Forsvinder
 melodien et stykke under sangen, tæller de stille blokke ikke med.
 
 Skyderen er finjustering omkring det, Auto finder. Midten er præcis Auto, og
-udlæsningen viser, hvor meget skyderen flytter derfra, fx `auto · stemme 2,8 dB
-op`. Står skyderen helt ude (kun stemme eller kun melodi), rører Auto den
-ikke. Efter **▶ Lyt** står det i gem-dialogen, hvad Auto gjorde, fx "Auto har
-skruet stemmen 8,1 dB ned i forhold til melodien". Slås Auto fra, er skyderen
-og dens udlæsning som før.
+teksten over skyderen siger, hvilken vej den er flyttet, fx "Auto, mere
+stemme". Står skyderen helt ude (kun stemme eller kun melodi), rører Auto den
+ikke. Efter **Lyt først** står det i gem-dialogen, hvad Auto gjorde, fx "Auto
+har skruet stemmen ned, så den passer til melodien". Tallet står i loggen.
 
 Auto ændrer aldrig balancen undervejs i sangen: det er én fast flytning på
-højst 12 dB. En sang med store udsving i melodien (stille vers, højt omkvæd)
+højst 12 dB ned eller 20 dB op. Grænsen opad var 12 dB til og med v1.18.0. En
+stemt mikrofon giver en svagere stemme mod melodien, og så var 12 dB ikke
+altid nok til at nå op over den. En sang med store udsving i melodien (stille vers, højt omkvæd)
 rammes derfor kun i gennemsnit, og så kan skyderen stadig bruges. Er der under
 5 sekunders sang, er melodien stille, mens der synges (a cappella), eller
 fejler målingen, gemmes sangen med skyderens balance, som uden Auto. Målingen
 er et ekstra gennemløb af sporene og koster et par sekunder ved gem og
 prøvelyt. Resultatet står i loggen (`Auto-balance: stemmen … LU over melodien
 i … s sang → flyttes … dB, balance … → …`) og i arkivets `info.json`.
-
-**Niveaumetrene** er inddelt i dB som et studiemeter, ikke i lineær amplitude.
-Bunden ligger ved -60 dBFS, og der er lige langt mellem hver 6 dB hele vejen,
-så en aflæsning betyder det samme uanset hvor på bjælken den står: er stregen
-på -6, er der 6 dB tilbage til loftet. To streger på den tomme del af bjælken
-markerer farveskiftene, så skalaen også kan aflæses, når udslaget er lille.
-
-Hver bjælke viser to ting på én gang. **Fyldet** er RMS — den oplevede
-lydstyrke. Den **hvide streg** er sporets højeste sampleværdi (peak), og det er
-den, farverne og dB-udlæsningen hører til: grønt indtil -12 dB, gult derfra,
-rødt fra -6 dB. Afstanden mellem fyld og streg er stemmens dynamik, typisk
-12-15 dB — derfor kan et pænt RMS sagtens dække over toppe der rammer loftet.
-
-Sker det, er det ikke længere en farve, men en **rød blok yderst på bjælken**
-og teksten **KLIP** i stedet for dB-tallet. Først dér er lyden reelt
-forvrænget, og hverken lydbalancen eller normaliseringen kan rette op på det
-bagefter. Klipper stemmen i mere end et sekund i alt, siger gem-dialogen til
-med råd om at synge længere fra mikrofonen eller skrue ned for mikrofonens
-niveau i Windows. Fra v1.17.0 siger advarslen også, at stemmen så bliver
-lavere i forhold til melodien, og at lydbalancen skal flyttes mod Stemme og
-forholdet høres med Lyt, før der gemmes. Det råd manglede i v1.16.0: dér blev
-mikrofonen skruet ned, balancen blev stående, og sangen blev gemt med stemmen
-for lavt. Med Auto slået til (v1.18.0) siger advarslen i stedet, at
-Auto-balancen lægger stemmen på plads igen. Flyttede man også skyderen, ville
-stemmen ende for højt.
 
 **Synkronisering:** Melodisporet skal dække nøjagtig samme tidsrum som
 mikrofonen — fra Optag til Stop. Det kræver to modtræk, fordi WASAPI-loopback
@@ -164,9 +202,20 @@ sporlængde-differencen (v1.9.0, som også indeholdt pausen efter musikken
 stoppede) og en målt forskydning med for lavt loft (v1.10.0). Problemet hørte
 hjemme i optagelsen. Disk-skrivning sker i en
 separat tråd, og tabte buffere (overbelastet PC) udløser en advarsel i
-gem-dialogen. De rå spor arkiveres desuden i
-`%APPDATA%\Sangoptager\raa_spor\` (seneste 10 optagelser / 14 dage), så en
-skæv optagelse kan re-mixes i stedet for at skulle synges om.
+gem-dialogen.
+
+**De rå spor:** Fra v1.19.0 gemmes stemme og melodi hver for sig for **alle**
+optagelser i `%APPDATA%\Sangoptager\raa_spor\`, så en skæv optagelse kan
+re-mixes i stedet for at skulle synges om. Før var det de seneste 10 i højst 14
+dage, og så var sporene ofte væk, når nogen opdagede, at en sang lød forkert.
+
+Sporene pakkes som FLAC, der fylder omkring det halve af WAV og ikke ændrer en
+eneste sample. WAV-filen slettes først, når FLAC-filen er læst tilbage og
+kontrolleret. En sang på fire minutter fylder anslået 40-60 MB, altså omtrent
+4-6 GB pr. 100 sange. Er der **under 10 GB fri** på disken, slettes de ældste
+spor, til der er plads igen: ved start og efter hvert gem. Den nyeste optagelse
+og kopier mærket `IKKE GEMT` slettes aldrig, og MP3'erne i sync-mappen røres
+ikke. Under Indstillinger står, hvor mange der er, og hvor meget de fylder.
 
 **Selv-opdatering:** Appen tjekker GitHub Releases ved opstart. Er der en ny
 version, vises et banner med "Opdatér nu" — appen downloader, verificerer
@@ -180,8 +229,7 @@ hentet, og knappen "Installér nu" bliver først aktiv, når optagelsen er gemt
 eller slettet. Kan den nye version ikke startes efter udskiftningen, skifter
 banneret til "Hent manuelt" i stedet for at blive stående på "Genstarter…".
 Bannerets tekst ombrydes, og vinduet giver banneret plads, så det ikke klemmer
-lydbalancen sammen i et lille vindue. Det samme gælder enhedsnavne, der er så
-lange, at de fylder flere linjer.
+resten sammen i et lille vindue.
 
 Tjek og download går over HTTPS med **Windows' egen certifikatkontrol** (pakken
 `truststore`), den samme som browseren bruger. Pythons indbyggede kontrol
@@ -194,8 +242,8 @@ og loggen siger hvilken vej der virkede.
 
 Den installerede version står i **øverste venstre hjørne** ved siden af navnet,
 så man altid kan se, om en opdatering rent faktisk er slået igennem. Vil man
-ikke vente på næste opstart, ligger der et **"Søg nu"** under ⚙ →
-*Opdatering*, som svarer med det samme — også når alt er opdateret. Skete
+ikke vente på næste opstart, ligger der et **"Søg nu"** under
+Indstillinger, som svarer med det samme — også når alt er opdateret. Skete
 udskiftningen ikke — updateren fejlede i tavshed — opdager appen det ved næste
 opstart og skifter banneret ud med "Hent manuelt", der åbner download-siden,
 i stedet for at tilbyde den samme opdatering igen og igen. Banneret kommer
@@ -221,10 +269,19 @@ skrives i `opdatering_udskiftede_filer.json` i programmappen, før noget røres.
 Andre filer, der tilfældigvis har `.gammel` i navnet, bliver liggende, og en
 sikkerhedskopi slettes ikke, hvis originalen mangler.
 
-Indstillinger (⚙): valg af **mikrofon** og **melodikilde** (hvilken højttaler
-melodien afspilles på), sync-mappe, kunstnernavn og manuelt opdaterings-tjek. Gemmes i
+**Indstillinger:** valg af **mikrofon** og **melodikilde** (hvilken højttaler
+melodien afspilles på), sync-mappe, kunstnernavn, normalisering, Auto-balance og
+manuelt opdaterings-tjek. Alt gælder, når vinduet lukkes, og gemmes i
 `%APPDATA%\Sangoptager\config.json`. Skift til Syncthing = peg bare
 sync-mappen et andet sted hen.
+
+**Udseendet (fra v1.19.0):** Farverne betyder altid det samme. Blå er det, man
+kan trykke på, grøn er kun *Passer*, og rød er kun forvrængning, fejl og den
+lille lampe under optagelse. Der står altid et ord ved farven, så den aldrig
+bærer beskeden alene. Skriften er Atkinson Hyperlegible Next (SIL Open Font
+License, ligger i `sangoptager/ui/fonts/`), som er tegnet til at være let at
+læse for folk med nedsat syn, og ingen tekst er under 16 px. Knapperne bliver
+liggende samme sted, uanset hvad der vises.
 
 ## Filformat (kompatibelt med det gamle bibliotek)
 
@@ -260,8 +317,9 @@ mål-PC'en er det bare: pak ud → dobbeltklik `Sangoptager.exe`.
 Før noget udgives, starter workflow'en den byggede exe med `--selvtest`. Den
 importerer alle appens moduler, finder den bundlede ffmpeg, mixer to korte
 toner til en MP3, tagger og læser den igen, prøver at auto-balancen kan læse
-den bundlede ffmpegs måleblokke, opretter appens dialoger uden at
-vise dem og bygger de SSL-kontekster updateren bruger. Hvert trin skrives som
+den bundlede ffmpegs måleblokke, pakker et spor som FLAC, indlæser skriften,
+opretter appens dialoger uden at vise dem og bygger de SSL-kontekster updateren
+bruger. Hvert trin skrives som
 en linje i kørslens log. Fejler ét, stopper kørslen, og intet udgives. Testene
 i `tests/` kører mod kildekoden og kan ikke opdage, at PyInstaller har glemt
 et modul eller en datafil; det kan selvtesten.
@@ -306,8 +364,12 @@ er nødvendig på hans maskine.
 | `sangoptager/audio/capture.py` | Optager mic + WASAPI-loopback til to WAV-filer (PyAudioWPatch på Windows) |
 | `sangoptager/audio/mixdown.py` | ffmpeg: equal-power balance-mix, auto-balancens forgennemløb, måling pr. spor, fast gain til -16 LUFS (limiter ved behov) → MP3 320k |
 | `sangoptager/audio/autobalance.py` | Auto-balance: stemme mod melodi i de sungne afsnit, flytning til +6 LU, omregning mellem balance og dB |
+| `sangoptager/audio/tuning.py` | Stemning: niveauet i forhold til mikrofonens loft, zonerne og hvornår den er færdig |
+| `sangoptager/audio/flac.py` | Pakker de rå spor som FLAC og kontrollerer dem, før WAV-filen slettes |
+| `sangoptager/rawarchive.py` | Arkivet med de rå spor: gem, liste og oprydning ved lav diskplads |
+| `sangoptager/report.py` | Rapport om en dårlig optagelse til sync-mappen |
 | `sangoptager/library.py` | Navngivning (inverteret dato), parsing og ID3-retagging — porteret 1:1 fra det gamle script |
-| `sangoptager/ui/` | PySide6-GUI: hovedvindue, gem-dialog, indstillinger |
+| `sangoptager/ui/` | PySide6-GUI: hovedvindue, stemning, gem-dialog, optagelser og rapport, indstillinger, tema og skrift |
 | `sangoptager/settings.py` | `config.json` + temp-mappe til rå spor |
 
 Det gamle system ligger i `V1_OBS.zip` som reference.

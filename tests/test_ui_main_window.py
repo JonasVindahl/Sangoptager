@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QShortcut, QWheelEvent
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QShortcut
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
 
-from sangoptager.audio.capture import LOOP_FILENAME, MIC_FILENAME
+from sangoptager.audio.capture import LOOP_FILENAME, MIC_FILENAME, Levels
 from sangoptager.audio.mixdown import MixdownError
 from sangoptager.rawarchive import raw_archive_dir
 from sangoptager.settings import Settings, temp_recording_dir
@@ -30,7 +31,6 @@ from uihelpers import (
     press_record,
     pump,
     wait_until,
-    write_wav,
 )
 
 
@@ -40,9 +40,9 @@ def _temp_tracks():
                   if f.endswith(".wav"))
 
 
-def _record_and_save(win, title="Testsang", balance=0.5, auto=True):
+def _record_and_save(win, title="Testsang", balance=0.5):
     """Optag → Stop → Gem i (den falske) gem-dialog."""
-    FakeSaveDialog.actions.append(("save", title, balance, auto))
+    FakeSaveDialog.actions.append(("save", title, balance))
     press_record(win)
     assert win.recording
     press_record(win)
@@ -337,7 +337,7 @@ def test_failed_save_copies_tracks_to_archive(window, messages):
 
     # Gem igen: lykkes det, er kopien "IKKE GEMT" ikke længere sand
     window.fake_mix.mode = "ok"
-    FakeSaveDialog.actions.append(("save", "Min sang", 0.5, True))
+    FakeSaveDialog.actions.append(("save", "Min sang", 0.5))
     press_record(window)
     assert wait_until(lambda: window.record_btn.state == "idle", 5000)
     dirs = _archive_dirs()
@@ -410,84 +410,237 @@ def test_close_while_recording_stops_even_if_settings_fail(window, monkeypatch):
     assert _temp_tracks() == [LOOP_FILENAME, MIC_FILENAME]
 
 
-def test_balance_change_survives_failing_settings_save(window, monkeypatch):
+def test_save_survives_failing_settings_save(window, monkeypatch):
     monkeypatch.setattr(Settings, "save", _failing_save)
-    window._balance_changed()          # må ikke kaste
-
-
-# ── K: balance-skyderen ────────────────────────────────────────────────────
-
-
-def test_main_slider_ignores_wheel_and_jump_keys(window):
-    slider = window.balance._slider
-    window.balance.set_value(0.5)
-    pos = QPointF(slider.width() / 2, slider.height() / 2)
-    wheel = QWheelEvent(pos, slider.mapToGlobal(pos), QPoint(0, 0),
-                        QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
-                        Qt.NoScrollPhase, False)
-    QApplication.sendEvent(slider, wheel)
-    for key in (Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown):
-        QTest.keyClick(slider, key)
-    assert window.balance.value == 0.5
-    QTest.keyClick(slider, Qt.Key_Right)          # piletasterne virker stadig
-    assert window.balance.value == 0.51
-
-
-def test_main_slider_follows_balance_saved_in_dialog(window):
-    window.balance.set_value(0.5)
-    _record_and_save(window, "Sang", 0.73)
-    assert window.balance.value == 0.73
-    assert window.settings.balance == 0.73
-
-
-# ── L: Auto-balance ────────────────────────────────────────────────────────
-
-
-def test_auto_is_on_for_a_new_user_and_reaches_the_dialog(window):
-    assert window.settings.auto_balance is True
-    assert window.balance.auto is True
-    press_record(window)
-    press_record(window)
-    assert FakeSaveDialog.opened[-1].auto is True
-
-
-def test_main_auto_button_is_remembered(window):
-    window.balance._auto_btn.click()
-    assert window.settings.auto_balance is False
-    assert Settings.load().auto_balance is False
-    window.balance._auto_btn.click()
-    assert Settings.load().auto_balance is True
-
-
-def test_auto_choice_from_dialog_is_used_for_the_mix_and_kept(window):
-    _record_and_save(window, "Uden auto", auto=False)
+    _record_and_save(window, "Sang", 0.7)      # må ikke kaste
     assert wait_until(lambda: window.record_btn.state == "idle"
                       and not _saving(window), 5000)
-    assert window.fake_mix.auto is False
-    assert window.settings.auto_balance is False
-    assert window.balance.auto is False          # hovedvinduet følger med
-    assert Settings.load().auto_balance is False
+
+
+# ── K: lydbalancen ─────────────────────────────────────────────────────────
+
+
+def test_balance_from_the_dialog_is_used_and_remembered(window):
+    _record_and_save(window, "Sang", 0.73)
+    assert window.settings.balance == 0.73
+    assert Settings.load().balance == 0.73
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    press_record(window)
+    press_record(window)
+    assert FakeSaveDialog.opened[-1].balance == 0.73
+
+
+@pytest.mark.parametrize("auto", [True, False])
+def test_auto_from_settings_reaches_the_dialog_and_the_mix(window, auto):
+    window.settings.auto_balance = auto
+    _record_and_save(window, "Sang")
+    assert FakeSaveDialog.opened[-1].auto is auto
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    assert window.fake_mix.auto is auto
     with open(os.path.join(raw_archive_dir(), _archive_dirs()[0], "info.json"),
               encoding="utf-8") as fh:
-        assert json.load(fh)["auto"] is False
+        assert json.load(fh)["auto"] is auto
 
-    _record_and_save(window, "Med auto", auto=True)
+
+# ── L: de rå spor ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None,
+                    reason="ffmpeg ikke installeret")
+def test_saved_song_is_archived_as_flac_with_what_was_measured(window):
+    StubRecorder.mic_stats = dict(clipped_seconds=4.0, true_peak=0.7,
+                                  ceiling=0.7)
+    _record_and_save(window, "Pakket sang")
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 10_000)
+    folder = os.path.join(raw_archive_dir(), _archive_dirs()[0])
+    assert sorted(os.listdir(folder)) == ["info.json", "melodi.flac", "mic.flac"]
+    with open(os.path.join(folder, "info.json"), encoding="utf-8") as fh:
+        info = json.load(fh)
+    assert info["stemme_forvraenget_sek"] == 4.0
+    assert info["mikrofonens_loft"] == 0.7
+    assert os.path.isfile(info["destination"])
+    assert _temp_tracks() == []
+
+
+def test_a_failed_packing_does_not_fail_the_save(window, messages, monkeypatch):
+    from sangoptager.audio import flac
+
+    def missing():
+        raise RuntimeError("ffmpeg blev ikke fundet")
+    monkeypatch.setattr(flac, "find_ffmpeg", missing)
+    _record_and_save(window, "Sang")
     assert wait_until(lambda: window.record_btn.state == "idle"
                       and not _saving(window), 5000)
-    assert window.fake_mix.auto is True
+    assert messages.shown == []
+    folder = os.path.join(raw_archive_dir(), _archive_dirs()[0])
+    assert sorted(os.listdir(folder)) == ["info.json", LOOP_FILENAME, MIC_FILENAME]
 
 
-def test_auto_change_survives_failing_settings_save(window, monkeypatch):
-    monkeypatch.setattr(Settings, "save", _failing_save)
-    window.balance._auto_btn.click()   # må ikke kaste
-    assert window.settings.auto_balance is False
+# ── M: stemning ────────────────────────────────────────────────────────────
 
 
-def test_long_banner_text_wraps_and_never_squeezes_the_balance(
-        window, monkeypatch):
+class FakeTune:
+    """Erstatter TuneDialog: tuned/failed/ceiling som bestilt."""
+
+    opened: list = []
+    outcome: dict = {}
+
+    def __init__(self, recorder, parent=None):
+        self.recorder = recorder
+        self.tuned = FakeTune.outcome.get("tuned", True)
+        self.failed = FakeTune.outcome.get("failed", False)
+        self.ceiling = FakeTune.outcome.get("ceiling", 1.0)
+        FakeTune.opened.append(self)
+
+    def exec(self):
+        return 0
+
+
+@pytest.fixture
+def tune(monkeypatch):
+    FakeTune.opened, FakeTune.outcome = [], {}
+    monkeypatch.setattr(mw, "TuneDialog", FakeTune)
+    return FakeTune
+
+
+def test_tuning_is_remembered_with_date_microphone_and_ceiling(window, tune):
+    assert "ikke stemt endnu" in window.voice_row.text
+    tune.outcome = dict(ceiling=0.6)
+    window.tune_btn.click()
+    assert window.voice_row.text == "Mikrofon: stemt i dag"
+    saved = Settings.load()
+    assert saved.tuned_mic == window.recorder.mic_label
+    assert saved.mic_ceiling == 0.6
+
+
+def test_tuning_closed_too_early_is_not_counted(window, tune):
+    tune.outcome = dict(tuned=False)
+    window.tune_btn.click()
+    assert "ikke stemt endnu" in window.voice_row.text
+
+
+def test_another_microphone_is_not_tuned(window, tune):
+    window.tune_btn.click()
+    window.recorder.mic_label = "Mikrofon (Webcam)"
+    window._show_idle()
+    assert "ikke stemt endnu" in window.voice_row.text
+
+
+def test_a_distorted_song_asks_for_tuning_until_it_is_done(window, tune):
+    window.tune_btn.click()
+    StubRecorder.mic_stats = dict(clipped_seconds=3.0)
+    press_record(window)
+    press_record(window)
+    assert window.voice_row.text == "Mikrofon: skal stemmes"
+    assert Settings.load().needs_tuning is True     # huskes til næste start
+    FakeSaveDialog.opened[-1].on_tune()             # knappen i gem-dialogen
+    assert window.voice_row.text == "Mikrofon: stemt i dag"
+
+
+def test_a_short_click_does_not_ask_for_tuning(window, tune):
+    window.tune_btn.click()
+    StubRecorder.mic_stats = dict(clipped_seconds=0.3)
+    press_record(window)
+    press_record(window)
+    assert window.voice_row.text == "Mikrofon: stemt i dag"
+
+
+def test_failed_tuning_never_touches_the_waiting_song(window, tune):
+    """Fra gem-dialogen ligger sangen stadig i temp-mappen. En ny optager må
+    ikke rydde op dér, som den gør efter en fejlet start."""
+    tune.outcome = dict(failed=True, tuned=False)
+    press_record(window)
+    press_record(window)
+    first = window.recorder
+    assert FakeSaveDialog.opened[-1].on_tune() is False
+    assert first.closed and window.recorder is not first
+    assert _temp_tracks() == [LOOP_FILENAME, MIC_FILENAME]
+    assert window.pending is not None
+
+
+def test_no_tuning_settings_or_list_while_recording(window, tune, monkeypatch):
+    opened = []
+    monkeypatch.setattr(mw, "RecordingsDialog",
+                        lambda *a: opened.append(a))
+    monkeypatch.setattr(mw, "SettingsDialog", lambda *a, **k: opened.append(a))
+    press_record(window)
+    for button in (window.tune_btn, window.recordings_btn, window.settings_btn):
+        button.click()
+        assert window.status.currentMessage()
+    assert tune.opened == [] and opened == []
+    assert window.recording
+
+
+# ── N: måleren under optagelse ─────────────────────────────────────────────
+
+
+def _live(win, levels):
+    win.recorder.mic_levels = levels
+    win.recorder.mic_bytes += 1
+    win._update_live()
+    return win.voice_row.text
+
+
+def test_live_words_follow_the_voice(window):
+    press_record(window)
+    assert _live(window, Levels(0.1, 0.25)) == "Stemme: Passer"
+    assert window.meter.isVisibleTo(window)
+    text = _live(window, Levels(0.3, 1.0, True))
+    assert "Forvrænget" in text and "gå lidt tilbage" in text
+    assert "drej" not in text.lower() and "skru" not in text.lower()
+    press_record(window)
+    assert not window.meter.isVisibleTo(window)
+
+
+def test_melody_is_playing_or_silent(window):
+    press_record(window)
+    _live(window, Levels(0.1, 0.25))
+    assert window.melody_row.text == "Melodi: spiller"
+    window.recorder.loop_levels = Levels(0.0, 0.0)
+    window._melody_at -= 10
+    _live(window, Levels(0.1, 0.25))
+    assert window.melody_row.text == "Melodi: stille"
+
+
+def test_lost_microphone_is_said_in_words(window):
+    press_record(window)
+    _live(window, Levels(0.1, 0.25))
+    for _ in range(40):
+        window._update_live()       # 3,2 s uden nye data
+    assert window.voice_row.text == "Stemme: Ingen lyd"
+    assert "USB" in window.status.currentMessage()
+
+
+def test_nothing_moves_when_recording_starts(window):
+    """Knapperne skal ligge det samme sted, uanset hvad der vises."""
+    def places():
+        pump(50)
+        return [w.mapTo(window, QPoint(0, 0)).y() for w in
+                (window.record_btn, window.timer_label, window.voice_row,
+                 window.status, window.tune_btn)]
+    before = places()
+    press_record(window)
+    assert places() == before
+    window.status.showMessage("Mikrofonen sender ingen lyd. Tjek, at "
+                              "USB-kablet sidder fast.")
+    assert places() == before
+
+
+# ── O: vinduets højde ──────────────────────────────────────────────────────
+
+
+def _parts(win):
+    return (win.record_btn, win.timer_label, win.voice_row, win.melody_row,
+            win.status, win.tune_btn, win.recordings_btn)
+
+
+def test_long_banner_text_wraps_and_never_squeezes_the_rest(window, monkeypatch):
     """I et lille vindue blev en lang bannertekst skåret af midt i en
-    sætning, og banneret tog pladsen fra lydbalancen, så den blev klemt
-    sammen til ulæselighed. Vinduets mindstehøjde skal følge indholdet."""
+    sætning, og banneret tog pladsen fra resten, som blev klemt sammen til
+    ulæselighed. Vinduets mindstehøjde skal følge indholdet."""
     monkeypatch.setattr(mw, "can_self_update", lambda: True)
     monkeypatch.setattr(mw, "install_dir_writable", lambda: True)
     window.resize(window.minimumWidth(), window.minimumHeight())
@@ -497,28 +650,19 @@ def test_long_banner_text_wraps_and_never_squeezes_the_balance(
 
     label = window.update_label
     assert label.height() >= label.heightForWidth(label.width())
-    for part in (window.balance, window.mic_meter, window.loop_meter,
-                 window.record_btn, window.timer_label):
+    for part in _parts(window):
         assert part.height() >= part.minimumSizeHint().height(), part
 
 
-def test_long_device_names_never_squeeze_the_balance(window):
-    """Linjen med enhedsnavne ombrydes også. Designets mindstehøjde regner
-    med én linje, og med Windows' skrifttype var to linjer nok til at klemme
-    lydbalancen i det mindste vindue. Her er navnene lange nok til, at det
-    også sker med testens skrifttype."""
+def test_long_device_names_never_widen_or_squeeze_the_window(window):
     window.resize(window.minimumWidth(), window.minimumHeight())
-    window.device_label.setText(
-        "Mikrofon: Mikrofon (2- USB Audio Device med et meget langt navn, "
-        "der fortsætter og fortsætter langt ud over hvad der er rimeligt)"
-        "  ·  Melodi: Højttalere (Realtek High Definition Audio, bagpanel, "
-        "den grønne udgang ved siden af den lyserøde og den blå)")
+    pump(50)
+    size = window.size()
+    window.recorder.loop_label = "Højttalere bagpanel den grønne udgang " * 6
+    window._show_idle()
     pump(150)
-
-    label = window.device_label
-    assert label.height() >= label.heightForWidth(label.width())
-    for part in (window.balance, window.mic_meter, window.loop_meter,
-                 window.record_btn, window.timer_label):
+    assert window.size() == size
+    for part in _parts(window):
         assert part.height() >= part.minimumSizeHint().height(), part
 
 
@@ -527,8 +671,8 @@ def test_window_can_shrink_again_after_being_tall(window):
     vinduet var stort og skalaen høj: vinduet skal lande samme sted, hver
     gang det gøres lille igen.
 
-    Hvor det lander, afhænger af skrifttypen. Med Windows' kræver indholdet
-    lidt mere end designets 380, og så er det layoutets krav, der gælder.
+    Hvor det lander, afhænger af skrifttypen. Kræver indholdet lidt mere end
+    designets mindstehøjde, er det layoutets krav, der gælder.
     """
     width, floor = window.minimumWidth(), window._MIN_HEIGHT
     landed = []
@@ -551,6 +695,6 @@ def test_hidden_window_is_not_resized_by_its_content(window):
     window.hide()
     pump(50)
     before = window.minimumHeight()
-    window.device_label.setText("Mikrofon: " + "et langt navn " * 30)
+    window.status.showMessage("en lang besked " * 40)
     pump(100)
     assert window.minimumHeight() == before

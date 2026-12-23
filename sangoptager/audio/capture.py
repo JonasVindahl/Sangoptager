@@ -50,14 +50,29 @@ TAIL_SILENCE_RMS = 0.01
 # over et sekund. At misse en forskydning på under et halvt sekund er langt at
 # foretrække frem for at indsætte stilhed, der ikke var der.
 GAP_FILL_MIN_S = 0.5
+# Flade toppe: så mange samples i træk, der ligger inden for tolerancen af
+# bufferens højeste. Tolerancen dækker PortAudios dither på ±1 og Windows'
+# afrunding, når niveauet er sænket digitalt. Prøvet på syntetiske klange
+# (50-900 Hz, op til 12 overtoner): 5 finder 88 % af de klippede buffere mod
+# 72 % ved 8, og ingen af dem tog fejl af 1500 rene
+FLAT_RUN = 5
+FLAT_TOLERANCE = 3
+# To samples uden for den flade top skal lyden være faldet mindst så meget. En
+# dyb, ren tone er også næsten flad på toppen, men den falder blødt
+FLAT_EDGE = 30
+# Under -20 dBFS er der for få trin i 16 bit til at kende en flad top
+FLAT_MIN_PEAK = 0.1
 
 
 class Levels(NamedTuple):
-    """Øjebliksbillede af et spor til niveaumetret."""
+    """Øjebliksbillede af et spor til niveaumåleren."""
 
-    rms: float = 0.0        # udjævnet RMS 0..1 — bjælkens fyld
-    peak: float = 0.0       # udjævnet sample-peak 0..1 — peak-hold-stregen
-    clipping: bool = False  # sampleværdier har ramt loftet inden for CLIP_HOLD_S
+    rms: float = 0.0        # udjævnet RMS 0..1
+    peak: float = 0.0       # højeste sample 0..1 siden sidste aflæsning
+    clipping: bool = False  # lyden har ramt loftet inden for CLIP_HOLD_S
+    # Hvor loftet ligger, 0..1. Under 1, når Windows' niveau for mikrofonen er
+    # sænket: så er toppene klippet i mikrofonen og skruet ned bagefter
+    ceiling: float = 1.0
 
 
 def _measure(pcm16: bytes) -> tuple[float, float]:
@@ -82,35 +97,152 @@ def _measure(pcm16: bytes) -> tuple[float, float]:
     return math.sqrt(acc / n) / _FULL_SCALE, peak / _FULL_SCALE
 
 
-class _WavWriter:
+def _has_flat_top(pcm16: bytes, channels: int, peak: float) -> bool:
+    """Er toppene skåret af i et niveau under fuld styrke?
+
+    Mikrofonens forstærker klipper FØR Windows' niveau, som er en digital
+    dæmpning. Står niveauet på fx 70 %, er lyden lige så forvrænget, men
+    toppene ligger på 0,7 og rammer aldrig 32767. Til og med v1.18.0 så appen
+    dem derfor ikke, og et råd om at skrue ned i Windows skjulte fejlen i
+    stedet for at fjerne den.
+
+    Kaldes for hver buffer i lyd-callbacken. En flad top på FLAT_RUN samples
+    rammer altid mindst ét af hvert FLAT_RUN'te sample, så kun de bliver
+    kigget på, og kun omkring dem, der ligger i toppen, læses naboerne.
+    """
+    if peak < FLAT_MIN_PEAK:
+        return False
+    samples = memoryview(pcm16)[: len(pcm16) // 2 * 2].cast("h")
+    n = len(samples)
+    top = round(peak * _FULL_SCALE)
+    limit = top - FLAT_TOLERANCE
+    foot = top - FLAT_EDGE
+    for start in range(channels):
+        i = start
+        while i < n:
+            value = samples[i]
+            sign = 1 if value >= limit else -1 if -value >= limit else 0
+            if not sign:
+                i += FLAT_RUN * channels
+                continue
+            first = last = i
+            while first - channels >= 0 \
+                    and samples[first - channels] * sign >= limit:
+                first -= channels
+            while last + channels < n and samples[last + channels] * sign >= limit:
+                last += channels
+            if (last - first) // channels + 1 >= FLAT_RUN:
+                before, after = first - 2 * channels, last + 2 * channels
+                # En kant uden for bufferen er ukendt; den anden skal så afgøre
+                # det. Er begge ukendte, er det et konstant signal og ikke lyd
+                edges = [samples[j] * sign <= foot
+                         for j in (before, after) if 0 <= j < n]
+                if edges and all(edges):
+                    return True
+            i = last + FLAT_RUN * channels
+    return False
+
+
+class _Meter:
+    """Måler et spor, buffer for buffer. Skriver intet; _WavWriter bygger
+    videre på den, og stemningen af mikrofonen bruger den alene."""
+
+    def __init__(self, channels: int, rate: int, *, flat_tops: bool = False,
+                 ceiling: float = 1.0):
+        self._channels = channels
+        self._rate = rate
+        self._bytes_per_second = 2 * channels * rate
+        # Kun mikrofonen tjekkes for flade toppe: kraftigt masteret musik har
+        # dem med vilje
+        self._flat_tops = flat_tops
+        self.ceiling = ceiling
+        self.level = 0.0        # udjævnet RMS
+        self.max_level = 0.0    # højeste RMS i hele optagelsen (stilheds-tjek)
+        self.max_peak = 0.0     # højeste sampleværdi i hele optagelsen
+        self._new_peak = 0.0    # højeste sampleværdi siden sidste aflæsning
+        self._clipped_bytes = 0             # bytes i buffere der ramte loftet
+        self._clip_until = 0.0              # monotonic-tid hvor klip-holdet slut
+        self._tail_silence_bytes = 0        # bytes siden sidste hørbare buffer
+        self.bytes_received = 0             # til vagthunden i UI'et
+        self.overflows = 0      # antal buffere hvor driveren meldte overflow
+        self.first_ts: float | None = None  # tid for første buffer
+
+    def mark_first_buffer(self):
+        """Kaldes fra callbacken ved første buffer. Bruger altid
+        time.monotonic(), som er procesbred og derfor fælles for begge spor."""
+        if self.first_ts is None:
+            self.first_ts = time.monotonic()
+
+    def write(self, data: bytes):
+        """Fra audio-callbacken: kun tal, ingen disk-I/O."""
+        self._measure_buffer(data)
+
+    def _measure_buffer(self, data: bytes):
+        self.bytes_received += len(data)
+        rms, peak = _measure(data)
+        self.level = max(rms, self.level * _METER_DECAY)
+        self.max_level = max(rms, self.max_level)
+        self.max_peak = max(peak, self.max_peak)
+        self._new_peak = max(peak, self._new_peak)
+
+        clipped = True
+        if peak >= CLIP_LEVEL:
+            self.ceiling = 1.0
+        elif self._flat_tops and _has_flat_top(data, self._channels, peak):
+            self.ceiling = peak
+        else:
+            clipped = False
+            if peak > self.ceiling * 1.02:
+                # Lyd over loftet: der er skruet op i Windows igen
+                self.ceiling = 1.0
+        if clipped:
+            self._clipped_bytes += len(data)
+            self._clip_until = time.monotonic() + CLIP_HOLD_S
+
+        if rms >= TAIL_SILENCE_RMS:
+            self._tail_silence_bytes = 0
+        else:
+            self._tail_silence_bytes += len(data)
+
+    def read_levels(self) -> Levels:
+        """Til niveaumåleren. Klip-flaget holder CLIP_HOLD_S, og peak er den
+        højeste siden sidste kald. Ellers kunne en kort top nå at forsvinde
+        mellem to opdateringer af UI'et."""
+        peak, self._new_peak = self._new_peak, 0.0
+        return Levels(self.level, peak, time.monotonic() < self._clip_until,
+                      self.ceiling)
+
+    @property
+    def clipped_seconds(self) -> float:
+        """Hvor meget af sporet lå i loftet. Tælles pr. buffer, så tallet er
+        rundhåndet — ét klippet sample koster hele bufferens 23 ms."""
+        return self._clipped_bytes / self._bytes_per_second
+
+    @property
+    def tail_silence_seconds(self) -> float:
+        """Hvor længe har sporet været (nær-)stille op til nu?"""
+        return self._tail_silence_bytes / self._bytes_per_second
+
+
+class _WavWriter(_Meter):
     """WAV-skriver med writer-tråd: audio-callbacken lægger kun bytes i en kø,
     så et disk-hik aldrig kan blokere lyd-tråden (og dermed tabe samples).
     Måler desuden niveau, første-buffer-tidsstempel og overflow."""
 
-    def __init__(self, path: str, channels: int, rate: int):
+    def __init__(self, path: str, channels: int, rate: int, *,
+                 flat_tops: bool = False, ceiling: float = 1.0):
+        super().__init__(channels, rate, flat_tops=flat_tops, ceiling=ceiling)
         self._path = path
         self._wf = wave.open(path, "wb")
         self._wf.setnchannels(channels)
         self._wf.setsampwidth(2)  # 16-bit
         self._wf.setframerate(rate)
-        self._channels = channels
-        self._rate = rate
-        self._bytes_per_second = 2 * channels * rate
         self._queue: collections.deque[bytes] = collections.deque()
         self._wakeup = threading.Event()
         self._closing = False
         self._closed = threading.Event()
-        self.level = 0.0        # udjævnet RMS — bjælkens fyld
-        self.peak_level = 0.0   # udjævnet sample-peak — peak-hold-stregen
-        self.max_level = 0.0    # højeste RMS i hele optagelsen (stilheds-tjek)
-        self.max_peak = 0.0     # højeste sampleværdi i hele optagelsen
-        self._clipped_bytes = 0             # bytes i buffere der ramte loftet
-        self._clip_until = 0.0              # monotonic-tid hvor klip-holdet slut
         self.bytes_written = 0
-        self.overflows = 0      # antal buffere hvor driveren meldte overflow
         self.write_failed = False           # disk-skrivning er brudt sammen
-        self._tail_silence_bytes = 0        # bytes siden sidste hørbare buffer
-        self.first_ts: float | None = None  # tid for første buffer
         self._start_ts: float | None = None  # nulpunkt: da der blev trykket Optag
         self._accepted = 0                  # bytes lagt i kø (lyd + stilhed)
         self.filled_gaps = 0                # antal huller vi har fyldt ud
@@ -150,12 +282,6 @@ class _WavWriter:
             return 0                          # jitter, ikke et ægte hul
         return missing - missing % (2 * self._channels)   # hele frames
 
-    def mark_first_buffer(self):
-        """Kaldes fra callbacken ved første buffer. Bruger altid
-        time.monotonic(), som er procesbred og derfor fælles for begge spor."""
-        if self.first_ts is None:
-            self.first_ts = time.monotonic()
-
     def write(self, data: bytes):
         """Fra audio-callbacken: kø + niveauer, ingen disk-I/O."""
         if not self.write_failed:
@@ -170,18 +296,7 @@ class _WavWriter:
             self._queue.append(data)
             self._accepted += len(data)
             self._wakeup.set()
-        rms, peak = _measure(data)
-        self.level = max(rms, self.level * _METER_DECAY)
-        self.peak_level = max(peak, self.peak_level * _METER_DECAY)
-        self.max_level = max(rms, self.max_level)
-        self.max_peak = max(peak, self.max_peak)
-        if peak >= CLIP_LEVEL:
-            self._clipped_bytes += len(data)
-            self._clip_until = time.monotonic() + CLIP_HOLD_S
-        if rms >= TAIL_SILENCE_RMS:
-            self._tail_silence_bytes = 0
-        else:
-            self._tail_silence_bytes += len(data)
+        self._measure_buffer(data)
 
     def _drain(self):
         try:
@@ -222,26 +337,8 @@ class _WavWriter:
             remaining -= size
 
     @property
-    def levels(self) -> Levels:
-        """Til niveaumetret — klip-flaget holder CLIP_HOLD_S, så et kort klip
-        ikke når at forsvinde mellem to opdateringer af UI'et."""
-        return Levels(self.level, self.peak_level,
-                      time.monotonic() < self._clip_until)
-
-    @property
     def seconds_written(self) -> float:
         return self.bytes_written / self._bytes_per_second
-
-    @property
-    def clipped_seconds(self) -> float:
-        """Hvor meget af sporet lå i loftet. Tælles pr. buffer, så tallet er
-        rundhåndet — ét klippet sample koster hele bufferens 23 ms."""
-        return self._clipped_bytes / self._bytes_per_second
-
-    @property
-    def tail_silence_seconds(self) -> float:
-        """Hvor længe har sporet været (nær-)stille op til nu?"""
-        return self._tail_silence_bytes / self._bytes_per_second
 
     def close(self):
         if self._closing:
@@ -276,7 +373,8 @@ class TrackStats:
     def __init__(self, rms_peak: float = 0.0, true_peak: float = 0.0,
                  clipped_seconds: float = 0.0, seconds: float = 0.0,
                  overflows: int = 0, tail_silence: float = 0.0,
-                 gaps: GapReport | None = None, write_failed: bool = False):
+                 gaps: GapReport | None = None, write_failed: bool = False,
+                 ceiling: float = 1.0):
         # Højeste RMS — afslører et spor der stod (nær-)stille hele vejen
         self.rms_peak = rms_peak
         # Højeste sampleværdi — afslører forvrængning, som RMS ikke kan
@@ -288,6 +386,8 @@ class TrackStats:
         # Udfyldte huller — kun til log; sporet er synkront takket være dem
         self.gaps = gaps or GapReport()
         self.write_failed = write_failed
+        # Under 1: Windows' niveau for mikrofonen er sænket (se Levels)
+        self.ceiling = ceiling
 
     @classmethod
     def of(cls, writer: _WavWriter) -> TrackStats:
@@ -300,6 +400,7 @@ class TrackStats:
             tail_silence=writer.tail_silence_seconds,
             gaps=GapReport(writer.filled_gaps, writer.filled_seconds),
             write_failed=writer.write_failed,
+            ceiling=writer.ceiling,
         )
 
 
@@ -343,6 +444,10 @@ class _Backend:
 
     def __init__(self):
         self.has_loopback = False
+        # Mikrofonens loft fra sidste stemning, så måleren under optagelsen
+        # og måleren ved stemningen er enige om, hvad der passer
+        self.mic_ceiling = 1.0
+        self.monitor: _Meter | None = None   # kun under stemning
         self.mic_writer: _WavWriter | None = None
         self.loop_writer: _WavWriter | None = None
         self.mic_path: str | None = None
@@ -352,16 +457,17 @@ class _Backend:
     def writers(self) -> list[_WavWriter]:
         return [w for w in (self.mic_writer, self.loop_writer) if w is not None]
 
-    @property
-    def mic_levels(self) -> Levels:
-        return self.mic_writer.levels if self.mic_writer else Levels()
+    def read_mic_levels(self) -> Levels:
+        meter = self.monitor or self.mic_writer
+        return meter.read_levels() if meter else Levels()
 
-    @property
-    def loop_levels(self) -> Levels:
-        return self.loop_writer.levels if self.loop_writer else Levels()
+    def read_loop_levels(self) -> Levels:
+        return self.loop_writer.read_levels() if self.loop_writer else Levels()
 
     @property
     def mic_bytes(self) -> int:
+        if self.monitor:
+            return self.monitor.bytes_received
         return self.mic_writer.bytes_written if self.mic_writer else 0
 
     @property
@@ -375,6 +481,8 @@ class _Backend:
             mic=TrackStats.of(self.mic_writer) if self.mic_writer else None,
             loop=TrackStats.of(self.loop_writer) if self.loop_writer else None,
         )
+        if self.mic_writer:
+            self.mic_ceiling = self.mic_writer.ceiling
         self.mic_writer = self.loop_writer = None
         self.mic_path = self.loop_path = None
         return stats
@@ -395,30 +503,47 @@ class DualRecorder:
     """Optager mikrofon + systemlyd til to WAV-filer i en given mappe.
 
     mic_name/loop_name er enhedsnavne fra list_mics()/list_loopbacks();
-    None betyder systemets standardenhed.
+    None betyder systemets standardenhed. mic_ceiling er loftet fra sidste
+    stemning (se Levels.ceiling).
 
     Brug:
         rec = DualRecorder(mic_name=..., loop_name=...)
         rec.start(tmpdir)
-        ... rec.mic_levels / rec.loop_levels opdateres løbende ...
+        ... rec.read_mic_levels() / rec.read_loop_levels() kaldes løbende ...
         result = rec.stop()
+
+    Til stemning af mikrofonen er der start_monitor()/stop_monitor(): samme
+    måling, men intet bliver skrevet, og en optagelse på disken røres ikke.
     """
 
-    def __init__(self, mic_name: str | None = None, loop_name: str | None = None):
+    def __init__(self, mic_name: str | None = None, loop_name: str | None = None,
+                 mic_ceiling: float = 1.0):
         if IS_WINDOWS:
             self._backend = _WindowsBackend(mic_name, loop_name)
         else:
             self._backend = _DevBackend(mic_name)
+        self._backend.mic_ceiling = mic_ceiling
         self._start_time: float | None = None
         self._duration: float = 0.0
 
-    @property
-    def mic_levels(self) -> Levels:
-        return self._backend.mic_levels
+    def read_mic_levels(self) -> Levels:
+        return self._backend.read_mic_levels()
 
-    @property
-    def loop_levels(self) -> Levels:
-        return self._backend.loop_levels
+    def read_loop_levels(self) -> Levels:
+        return self._backend.read_loop_levels()
+
+    def start_monitor(self):
+        """Lyt til mikrofonen uden at optage."""
+        if self._backend.monitor or self._backend.writers:
+            raise CaptureError("Mikrofonen er allerede i brug i appen.")
+        self._backend.start_monitor()
+
+    def stop_monitor(self) -> float:
+        """Slip mikrofonen igen. Returnerer det loft, der blev fundet, og
+        bruger det selv i næste optagelse."""
+        ceiling = self._backend.stop_monitor()
+        self._backend.mic_ceiling = ceiling
+        return ceiling
 
     @property
     def has_loopback(self) -> bool:
@@ -436,6 +561,16 @@ class DualRecorder:
 
     def device_summary(self) -> str:
         return self._backend.device_summary()
+
+    @property
+    def mic_label(self) -> str | None:
+        """Mikrofonens navn, eller None hvis der ingen er."""
+        return self._backend.mic_label
+
+    @property
+    def loop_label(self) -> str | None:
+        """Navnet på det, melodien afspilles på, eller None."""
+        return self._backend.loop_label
 
     def list_mics(self) -> list[str]:
         return self._backend.list_mics()
@@ -529,15 +664,21 @@ class _WindowsBackend(_Backend):
             pass
         return None
 
-    def device_summary(self) -> str:
-        mic = self._mic_info["name"] if self._mic_info else "INGEN MIKROFON"
-        if self._loop_info:
-            loop = self._loop_info["name"].replace(" [Loopback]", "")
-        else:
-            loop = "INGEN SYSTEMLYD"
-        return f"Mikrofon: {mic}  ·  Melodi: {loop}"
+    @property
+    def mic_label(self) -> str | None:
+        return self._mic_info["name"] if self._mic_info else None
 
-    def _open_stream(self, dev_info, writer: _WavWriter, channels: int, rate: int):
+    @property
+    def loop_label(self) -> str | None:
+        if not self._loop_info:
+            return None
+        return self._loop_info["name"].replace(" [Loopback]", "")
+
+    def device_summary(self) -> str:
+        return (f"Mikrofon: {self.mic_label or 'INGEN MIKROFON'}  ·  "
+                f"Melodi: {self.loop_label or 'INGEN SYSTEMLYD'}")
+
+    def _open_stream(self, dev_info, writer: _Meter, channels: int, rate: int):
         pyaudio = self._pa_module
 
         def callback(in_data, frame_count, time_info, status):
@@ -626,16 +767,37 @@ class _WindowsBackend(_Backend):
         self._keepalive = None
         self._discard_writers()
 
-    def _start(self, out_dir: str):
+    def _mic_format(self) -> tuple[int, int]:
         if self._mic_info is None:
             raise CaptureError(
                 "Ingen mikrofon fundet. Tilslut en mikrofon og prøv igen."
             )
+        return (min(2, max(1, int(self._mic_info["maxInputChannels"]))),
+                int(self._mic_info["defaultSampleRate"]))
 
-        mic_rate = int(self._mic_info["defaultSampleRate"])
-        mic_ch = min(2, max(1, int(self._mic_info["maxInputChannels"])))
+    def start_monitor(self):
+        channels, rate = self._mic_format()
+        meter = _Meter(channels, rate, flat_tops=True, ceiling=self.mic_ceiling)
+        try:
+            self._open_stream(self._mic_info, meter, channels, rate)
+            self._streams[-1].start_stream()
+        except BaseException:
+            self._abort_start()
+            raise
+        self.monitor = meter
+
+    def stop_monitor(self) -> float:
+        meter, self.monitor = self.monitor, None
+        if meter is None:
+            return self.mic_ceiling
+        self._close_streams()
+        return meter.ceiling
+
+    def _start(self, out_dir: str):
+        mic_ch, mic_rate = self._mic_format()
         self.mic_path = os.path.join(out_dir, MIC_FILENAME)
-        self.mic_writer = _WavWriter(self.mic_path, mic_ch, mic_rate)
+        self.mic_writer = _WavWriter(self.mic_path, mic_ch, mic_rate,
+                                     flat_tops=True, ceiling=self.mic_ceiling)
         self._open_stream(self._mic_info, self.mic_writer, mic_ch, mic_rate)
 
         if self._loop_info is not None:
@@ -662,7 +824,7 @@ class _WindowsBackend(_Backend):
         for stream in self._streams:
             stream.start_stream()
 
-    def stop(self):
+    def _close_streams(self):
         # Stop alle streams FØR nogen lukkes: close() kan tage tid, og imens
         # ville den anden stream optage videre og forurene sporlængderne
         for stream in self._streams:
@@ -676,6 +838,10 @@ class _WindowsBackend(_Backend):
             except OSError:
                 pass
         self._streams.clear()
+
+    def stop(self):
+        self.monitor = None
+        self._close_streams()
 
         # Stilheds-afspilningen skal først slippe enheden, når der ikke
         # optages mere — ellers kunne endpointet nå at sove i halen
@@ -726,12 +892,17 @@ class _DevBackend(_Backend):
                     return i, dev
         return None, sd.query_devices(kind="input")
 
-    def device_summary(self) -> str:
+    loop_label = None
+
+    @property
+    def mic_label(self) -> str | None:
         try:
-            _, dev = self._find_mic()
+            return self._find_mic()[1]["name"]
         except (self._sd.PortAudioError, ValueError):
-            return "Mikrofon: INGEN  ·  Melodi: (kun Windows)"
-        return f"Mikrofon: {dev['name']}  ·  Melodi: (kun Windows)"
+            return None
+
+    def device_summary(self) -> str:
+        return f"Mikrofon: {self.mic_label or 'INGEN'}  ·  Melodi: (kun Windows)"
 
     def start(self, out_dir: str):
         try:
@@ -748,28 +919,60 @@ class _DevBackend(_Backend):
             self._discard_writers()
             raise
 
-    def _start(self, out_dir: str):
-        sd = self._sd
+    def _mic_format(self) -> tuple[int | None, int, int]:
         try:
             index, dev = self._find_mic()
-        except (sd.PortAudioError, ValueError):
+        except (self._sd.PortAudioError, ValueError):
             raise CaptureError(
                 "Ingen mikrofon fundet. Tilslut en mikrofon og prøv igen."
             ) from None
+        return (index, min(2, max(1, int(dev["max_input_channels"]))),
+                int(dev["default_samplerate"]))
 
-        rate = int(dev["default_samplerate"])
-        channels = min(2, max(1, int(dev["max_input_channels"])))
+    def start_monitor(self):
+        index, channels, rate = self._mic_format()
+        meter = _Meter(channels, rate, flat_tops=True, ceiling=self.mic_ceiling)
+        try:
+            self._open_stream(index, meter, channels, rate)
+            self._stream.start()
+        except BaseException:
+            self._close_stream()
+            raise
+        self.monitor = meter
+
+    def stop_monitor(self) -> float:
+        meter, self.monitor = self.monitor, None
+        if meter is None:
+            return self.mic_ceiling
+        self._close_stream()
+        return meter.ceiling
+
+    def _close_stream(self):
+        stream, self._stream = self._stream, None
+        for action in ((stream.stop, stream.close) if stream else ()):
+            try:
+                action()
+            except Exception:
+                pass        # stop på en stream der aldrig startede, osv.
+
+    def _start(self, out_dir: str):
+        index, channels, rate = self._mic_format()
         self.mic_path = os.path.join(out_dir, MIC_FILENAME)
-        self.mic_writer = _WavWriter(self.mic_path, channels, rate)
-        writer = self.mic_writer
+        self.mic_writer = _WavWriter(self.mic_path, channels, rate,
+                                     flat_tops=True, ceiling=self.mic_ceiling)
+        self._open_stream(index, self.mic_writer, channels, rate)
+        self.mic_writer.begin(time.monotonic())
+        self._stream.start()
 
+    def _open_stream(self, index: int | None, writer: _Meter, channels: int,
+                     rate: int):
         def callback(indata, frames, time_info, status):
             writer.mark_first_buffer()
             if status and status.input_overflow:
                 writer.overflows += 1
             writer.write(bytes(indata))
 
-        self._stream = sd.RawInputStream(
+        self._stream = self._sd.RawInputStream(
             device=index,
             samplerate=rate,
             channels=channels,
@@ -777,14 +980,10 @@ class _DevBackend(_Backend):
             blocksize=_FRAMES_PER_BUFFER,
             callback=callback,
         )
-        writer.begin(time.monotonic())
-        self._stream.start()
 
     def stop(self):
-        if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
+        self.monitor = None
+        self._close_stream()
         if self.mic_writer is not None:
             self.mic_writer.close()
         return self._take_stats()

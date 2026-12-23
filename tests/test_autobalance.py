@@ -60,7 +60,8 @@ def test_mean_is_taken_over_energy_not_over_lufs_numbers():
 
 
 @pytest.mark.parametrize("diff, shift, capped", [(40.0, -12.0, True),
-                                                 (-30.0, 12.0, True),
+                                                 (-30.0, 20.0, True),
+                                                 (-13.0, 19.0, False),
                                                  (18.0, -12.0, False)])
 def test_shift_is_capped(diff, shift, capped):
     voice, melody = _song(-10.0, -10.0 - diff)

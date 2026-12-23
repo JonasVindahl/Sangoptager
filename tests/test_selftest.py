@@ -60,7 +60,7 @@ def test_passes_from_source_and_writes_one_line_per_step(tmp_path, isolated_home
     for step in ("modulliste", "import sangoptager.ui.main_window",
                  "import PySide6.QtMultimedia", "version", "ffmpeg",
                  "mixdown til MP3", "ID3-tags", "auto-balance",
-                 "QApplication", "tema",
+                 "FLAC-pakning", "QApplication", "skrift", "tema",
                  "widgets", "SSL truststore", "SSL certifi",
                  "SSL standard"):
         assert any(line.startswith(f"OK     {step}") for line in lines), step
@@ -92,6 +92,28 @@ def test_missing_ffmpeg_fails(tmp_path, isolated_home, monkeypatch):
     assert "FEJL   ffmpeg" in text
     assert "FEJL   mixdown til MP3" in text
     assert "bevidst indsat fejl" in text
+
+
+@needs_ffmpeg
+def test_missing_font_fails(tmp_path, isolated_home, monkeypatch):
+    """Mangler skriften i den byggede exe, siger appen selv intet: den falder
+    tilbage på Segoe UI. Så det skal opdages her."""
+    from sangoptager.ui import theme
+
+    monkeypatch.setattr(theme, "load_fonts", lambda: ["Regular.ttf"])
+    code, text = _run(tmp_path)
+    assert code == 1
+    assert "FEJL   skrift" in text
+
+
+@needs_ffmpeg
+def test_failed_packing_fails(tmp_path, isolated_home, monkeypatch):
+    from sangoptager.audio import flac
+
+    monkeypatch.setattr(flac, "pack_wav", lambda wav: wav)
+    code, text = _run(tmp_path)
+    assert code == 1
+    assert "FEJL   FLAC-pakning" in text
 
 
 @needs_ffmpeg
