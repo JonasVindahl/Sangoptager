@@ -18,6 +18,7 @@ sted, sangen findes, hvis appen lukkes, før nogen opdager fejlen.
 from __future__ import annotations
 
 import datetime
+import filecmp
 import json
 import os
 import re
@@ -33,9 +34,12 @@ from .settings import _config_dir
 # Så meget plads lader arkivet være fri på disken
 MIN_FREE_BYTES = 10 * 1024 ** 3
 
-# Forsøg på at flytte sporene til arkivet, og pausen imellem
-_MOVE_ATTEMPTS = 4
-_MOVE_PAUSE_S = 0.5
+# Forsøg på at lægge sporene i arkivet, og pausen imellem
+_ATTEMPTS = 6
+_PAUSE_S = 0.5
+# Foran navnet på en mappe, der ikke er færdig. Originalerne ligger stadig i
+# temp-mappen, så den kan altid slettes
+_UNFINISHED = "undervejs_"
 
 # Står i mappenavnet på kopier af sange, der ikke blev gemt som MP3
 UNSAVED_MARK = "IKKE GEMT"
@@ -52,76 +56,70 @@ def raw_archive_dir() -> str:
     return os.path.join(_config_dir(), "raa_spor")
 
 
-def _move_all(tracks: list[str], dest: str) -> None:
-    """Flyt alle sporene eller ingen af dem."""
-    moved = []
-    try:
-        for path in tracks:
-            target = os.path.join(dest, os.path.basename(path))
-            shutil.move(path, target)
-            moved.append((path, target))
-    except OSError:
-        for path, target in moved:
-            shutil.move(target, path)
-        raise
+def _store(mic_path: str | None, loop_path: str | None, name: str,
+           info: dict) -> str | None:
+    """Læg en kopi af sporene + info.json i arkivet. Returnerer mappen.
 
+    Alt lægges først i en mappe, som resten af appen ikke ser, og den omdøbes,
+    når begge spor er kontrolleret. Så findes optagelsen enten hel i arkivet
+    eller slet ikke, også hvis strømmen går midt i det. Originalerne røres
+    ikke: sporene blev engang flyttet et ad gangen, og gik det galt imellem de
+    to, lå de hver sit sted, og næste optagelse slettede det ene.
 
-def archive_recording(mic_path: str | None, loop_path: str | None,
-                      name: str, info: dict) -> str | None:
-    """Flyt rå spor + info.json til arkivet. Returnerer mappen.
-
-    None betyder, at sporene ligger, hvor de lå, og at kalderen ikke må slette
-    dem. Et antivirusprogram kan holde filerne et øjeblik, lige når de er
-    skrevet, så der prøves et par gange."""
-    tracks = [p for p in (mic_path, loop_path) if p and os.path.isfile(p)]
-    if not tracks:
-        return None
-    dest = os.path.join(raw_archive_dir(), name)
-    for attempt in range(1, _MOVE_ATTEMPTS + 1):
-        try:
-            os.makedirs(dest, exist_ok=True)
-            _move_all(tracks, dest)
-            break
-        except OSError as exc:
-            log.warning("Kunne ikke arkivere rå spor (forsøg %d af %d): %s",
-                        attempt, _MOVE_ATTEMPTS, exc)
-            if attempt == _MOVE_ATTEMPTS:
-                try:
-                    os.rmdir(dest)      # kun hvis den er tom
-                except OSError:
-                    pass
-                return None
-            time.sleep(_MOVE_PAUSE_S)
-    try:
-        with open(os.path.join(dest, INFO_FILENAME), "w", encoding="utf-8") as fh:
-            json.dump(info, fh, indent=2, ensure_ascii=False)
-    except OSError as exc:
-        # Sporene er det vigtige, og de er på plads
-        log.warning("Kunne ikke skrive %s i arkivet: %s", INFO_FILENAME, exc)
-    return dest
-
-
-def copy_unsaved(mic_path: str | None, loop_path: str | None,
-                 name: str, info: dict) -> str | None:
-    """Kopiér rå spor + info.json til arkivet efter et fejlet gem.
-
-    Kopi, ikke flyt: den ventende optagelse i temp-mappen skal stadig kunne
-    gemmes igen. Returnerer mappen (eller None).
+    None betyder, at intet er arkiveret, og at originalerne ikke må slettes.
     """
     tracks = [p for p in (mic_path, loop_path) if p and os.path.isfile(p)]
     if not tracks:
         return None
-    dest = os.path.join(raw_archive_dir(), f"{name} ({UNSAVED_MARK})")
+    dest = os.path.join(raw_archive_dir(), name)
+    unfinished = os.path.join(raw_archive_dir(), _UNFINISHED + name)
+    copied = False
+    for attempt in range(1, _ATTEMPTS + 1):
+        try:
+            if not copied:
+                shutil.rmtree(unfinished, ignore_errors=True)
+                os.makedirs(unfinished)
+                for path in tracks:
+                    target = os.path.join(unfinished, os.path.basename(path))
+                    shutil.copy2(path, target)
+                    if not filecmp.cmp(path, target, shallow=False):
+                        raise OSError(f"kopien af {path} er ikke ens")
+                _write_info(unfinished, info)
+                copied = True
+            os.rename(unfinished, dest)
+            return dest
+        except OSError as exc:
+            # Et antivirusprogram kan holde filerne et øjeblik, lige når de er
+            # skrevet, og så kan mappen ikke omdøbes på Windows
+            log.warning("Kunne ikke arkivere rå spor (forsøg %d af %d): %s",
+                        attempt, _ATTEMPTS, exc)
+            if attempt < _ATTEMPTS:
+                time.sleep(_PAUSE_S)
+    shutil.rmtree(unfinished, ignore_errors=True)
+    return None
+
+
+def _write_info(folder: str, info: dict) -> None:
     try:
-        os.makedirs(dest, exist_ok=True)
-        for path in tracks:
-            shutil.copy2(path, os.path.join(dest, os.path.basename(path)))
-        with open(os.path.join(dest, INFO_FILENAME), "w", encoding="utf-8") as fh:
+        with open(os.path.join(folder, INFO_FILENAME), "w",
+                  encoding="utf-8") as fh:
             json.dump(info, fh, indent=2, ensure_ascii=False)
-        return dest
     except OSError as exc:
-        log.error("Kunne ikke kopiere de rå spor af en ikke-gemt sang: %s", exc)
-        return None
+        # Sporene er det vigtige
+        log.warning("Kunne ikke skrive %s i arkivet: %s", INFO_FILENAME, exc)
+
+
+def archive_recording(mic_path: str | None, loop_path: str | None,
+                      name: str, info: dict) -> str | None:
+    """Læg sporene af en gemt sang i arkivet. Se _store."""
+    return _store(mic_path, loop_path, name, info)
+
+
+def copy_unsaved(mic_path: str | None, loop_path: str | None,
+                 name: str, info: dict) -> str | None:
+    """Kopiér de rå spor til arkivet efter et fejlet gem. Den ventende
+    optagelse i temp-mappen skal stadig kunne gemmes igen. Se _store."""
+    return _store(mic_path, loop_path, f"{name} ({UNSAVED_MARK})", info)
 
 
 def pack_tracks(folder: str) -> None:
@@ -142,6 +140,9 @@ def prune_archive() -> None:
     mapper, appen ikke selv har lavet, røres ikke."""
     root = raw_archive_dir()
     try:
+        for entry in os.scandir(root):
+            if entry.is_dir() and entry.name.startswith(_UNFINISHED):
+                shutil.rmtree(entry.path, ignore_errors=True)
         # Mappenavnet begynder med dato og tid, så det sorterer efter alder.
         # Mappens egen dato duer ikke: den ændrer sig, når sporene pakkes
         folders = sorted(entry.name for entry in os.scandir(root)

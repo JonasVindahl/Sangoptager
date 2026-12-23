@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
@@ -18,17 +19,22 @@ from .ui.save_dialog import _orphaned_workers
 from .ui.theme import apply_theme
 
 
-# Så længe får baggrundstråde til at blive færdige, når appen lukkes
+# Så længe får baggrundstråde i alt til at blive færdige, når appen lukkes
 _THREAD_WAIT_MS = 3000
 
 
-def _leave(window: MainWindow, code: int) -> int:
+def _leave(window: MainWindow, server: SingleInstanceServer, code: int) -> int:
     """Afslut, også hvis en tråd hænger (biblioteket ligger på et drev, der
     ikke svarer). Nedlægges en QThread, mens den kører, river den processen
     ned med en fejlboks. Alt er gemt, når vi når hertil: vinduet lukker ikke
     under en optagelse eller et gem."""
+    # Først: efter en opdatering er den nye udgave allerede på vej op, mens
+    # der ventes her
+    server.close()
+    deadline = time.monotonic() + _THREAD_WAIT_MS / 1000
     stuck = [t for t in (*window.findChildren(QThread), *_orphaned_workers)
-             if t.isRunning() and not t.wait(_THREAD_WAIT_MS)]
+             if t.isRunning()
+             and not t.wait(max(0, int((deadline - time.monotonic()) * 1000)))]
     if stuck:
         log.warning("Lukker uden at vente på: %s",
                     ", ".join(type(t).__name__ for t in stuck))
@@ -63,14 +69,14 @@ def main() -> int:
         window.activateWindow()
         window.raise_()
 
-    instance_server = SingleInstanceServer(bring_to_front)  # noqa: F841
+    instance_server = SingleInstanceServer(bring_to_front)
     if instance_server.other_instance:
         return 0  # en levende instans dukkede op i racet — luk stille
 
     window.show()
     window.activateWindow()
     window.raise_()
-    return _leave(window, app.exec())
+    return _leave(window, instance_server, app.exec())
 
 
 if __name__ == "__main__":

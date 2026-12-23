@@ -147,3 +147,29 @@ def test_done_can_always_be_reached(qapp, make, monkeypatch, room, folder):
     assert dlg.height() <= room
     bar = dlg.findChild(sd.Shrinkable).verticalScrollBar()
     assert (bar.maximum() > 0) == (room == 440)
+
+
+def test_the_focused_button_can_be_seen(qapp, make, monkeypatch):
+    """Med Tab fra Færdig og rundt til den første knap igen lå den over
+    kanten af det, der vises."""
+    from PySide6.QtCore import QPoint
+
+    from sangoptager.ui.theme import apply_theme
+
+    apply_theme(qapp)
+    monkeypatch.setattr(sd, "screen_room", lambda widget: 440)
+    dlg = make()
+    dlg.activateWindow()
+    pump(50)
+    area = dlg.findChild(sd.Shrinkable)
+    seen = 0
+    for _ in range(2 * 9):
+        QTest.keyClick(dlg.focusWidget(), Qt.Key_Tab)
+        pump(5)
+        now = dlg.focusWidget()
+        if area.widget().isAncestorOf(now):
+            top = now.mapTo(area.viewport(), QPoint(0, 0)).y()
+            assert top >= 0, now
+            assert top + now.height() <= area.viewport().height(), now
+            seen += 1
+    assert seen > 9

@@ -49,3 +49,32 @@ def test_closing_while_the_library_is_being_read(tmp_path):
                           capture_output=True, text=True, timeout=15)
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert "Destroyed while" not in proc.stderr
+
+
+def test_the_seat_is_free_before_the_wait(qapp, monkeypatch):
+    """Efter en opdatering starter den nye udgave, mens den gamle lukker.
+    Holdt den gamle stadig pladsen, lukkede den nye igen, og så var ingen af
+    dem der."""
+    from sangoptager import app, singleinstance
+
+    monkeypatch.setattr(singleinstance, "_SERVER_NAME", "sangoptager-test-luk")
+    monkeypatch.setattr(singleinstance, "_CONNECT_TIMEOUT_MS", 200)
+    server = singleinstance.SingleInstanceServer(lambda: None)
+    assert singleinstance.notify_existing_instance()
+    answers = []
+
+    class Slow:
+        def isRunning(self):
+            return True
+
+        def wait(self, ms):
+            answers.append((singleinstance.notify_existing_instance(), ms))
+            return True
+
+    class Window:
+        def findChildren(self, kind):
+            return [Slow(), Slow()]
+    monkeypatch.setattr(app, "_THREAD_WAIT_MS", 1000)
+    assert app._leave(Window(), server, 0) == 0
+    assert [free for free, _ms in answers] == [False, False]
+    assert sum(ms for _free, ms in answers[1:]) <= 1000

@@ -3,7 +3,7 @@ balance-skyderen, linjerne i hovedvinduet og beskedbokse med danske knapper."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -140,9 +140,10 @@ class Shrinkable(QScrollArea):
         policy = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
-        # Ellers måles teksterne med Qts egen skrift, til vinduet er vist
         for child in body.findChildren(QWidget):
+            # Ellers måles teksterne med Qts egen skrift, til vinduet er vist
             child.ensurePolished()
+            child.installEventFilter(self)
 
     def _sync_bar(self):
         """Qt lader en rullebjælke blive, når den først har været fremme: den
@@ -160,6 +161,14 @@ class Shrinkable(QScrollArea):
         result = super().eventFilter(watched, event)
         if watched is self.widget() and event.type() == QEvent.LayoutRequest:
             self._sync_bar()        # en tekst er blevet længere eller kortere
+        elif event.type() == QEvent.FocusIn and watched is not self.widget():
+            # Qt følger kun fokus, når det flytter inde i området. Kom det
+            # udefra med Tab, stod det på en knap, der ikke kunne ses
+            # (ensureWidgetVisible viser kun markøren i et tekstfelt, ikke
+            # hele feltet)
+            half = watched.height() // 2
+            middle = watched.mapTo(self.widget(), QPoint(0, half)).y()
+            self.ensureVisible(0, middle, 0, half + 12)
         return result
 
     def heightForWidth(self, width: int) -> int:

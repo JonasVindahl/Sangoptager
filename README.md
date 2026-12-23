@@ -109,8 +109,10 @@ er der ingen vej, hvor optagelsen forsvinder af sig selv.
 - To tryk på Optag/Stop inden for 0,4 sekund tæller som ét, og en holdt
   mellemrumstast gentager ikke. Tidligere kunne et dobbelttryk starte og
   stoppe en optagelse på under et sekund.
-- Kan de rå spor ikke flyttes til arkivet efter et gem, bliver de liggende, og
-  næste tryk på Optag spørger, hvad der skal ske med dem. Går noget galt i
+- De rå spor kopieres til arkivet, kontrolleres og slettes først derefter fra
+  temp-mappen. En optagelse ligger altså enten hel i arkivet eller slet ikke,
+  også hvis strømmen går midt i det. Lykkes det ikke, bliver sporene liggende,
+  og næste tryk på Optag spørger, hvad der skal ske med dem. Går noget galt i
   oprydningen bagefter, meldes sangen stadig som gemt, for det er den.
 - Lydbalancen flytter sig ikke med musehjulet eller Home/End/PgUp/PgDn, så den
   ikke ændres ved et uheld, mens der scrolles.

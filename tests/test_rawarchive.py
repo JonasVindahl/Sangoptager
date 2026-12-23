@@ -117,39 +117,84 @@ def test_folders_the_app_did_not_make_are_never_removed(home, free):
         "2026-01-02_10-00-00_Ny", "Mine egne filer"]
 
 
-# ── Kan sporene ikke flyttes ───────────────────────────────────────────────
+# ── Når arkivet driller ────────────────────────────────────────────────────
 
 
 @pytest.fixture
-def move(monkeypatch):
-    """Styr, hvor mange gange melodisporet er låst (fx af antivirus)."""
-    state = {"locked": 0}
-    real = rawarchive.shutil.move
+def trouble(monkeypatch):
+    """Lad kopieringen af melodien eller omdøbningen fejle et antal gange."""
+    state = {"copy": 0, "rename": 0}
+    copy2, rename = rawarchive.shutil.copy2, rawarchive.os.rename
 
-    def move_(src, dst):
-        if src.endswith("melodi.wav") and state["locked"] > 0:
-            state["locked"] -= 1
+    def copy_(src, dst):
+        if src.endswith("melodi.wav") and state["copy"] > 0:
+            state["copy"] -= 1
             raise PermissionError(13, "låst")
-        return real(src, dst)
-    monkeypatch.setattr(rawarchive.shutil, "move", move_)
-    monkeypatch.setattr(rawarchive, "_MOVE_PAUSE_S", 0)
+        return copy2(src, dst)
+
+    def rename_(src, dst):
+        if state["rename"] > 0:
+            state["rename"] -= 1
+            raise PermissionError(5, "låst")
+        return rename(src, dst)
+    monkeypatch.setattr(rawarchive.shutil, "copy2", copy_)
+    monkeypatch.setattr(rawarchive.os, "rename", rename_)
+    monkeypatch.setattr(rawarchive, "_PAUSE_S", 0)
     return state
 
 
-def test_a_short_lock_is_waited_out(home, move):
-    move["locked"] = 2
+@pytest.mark.parametrize("step", ["copy", "rename"])
+def test_a_short_lock_is_waited_out(home, trouble, step):
+    trouble[step] = 3
     dest = archive_recording(*_tracks(str(home / "t")), "sang", {"titel": "A"})
     assert sorted(os.listdir(dest)) == ["info.json", "melodi.wav", "mic.wav"]
+    assert os.listdir(raw_archive_dir()) == ["sang"]
 
 
-def test_both_tracks_stay_when_one_cannot_be_moved(home, move):
-    """Ellers lå det ene spor i arkivet og det andet i temp-mappen, hvor
-    næste optagelse ville slette det."""
-    move["locked"] = 99
+@pytest.mark.parametrize("step", ["copy", "rename"])
+@pytest.mark.parametrize("store", [archive_recording, copy_unsaved])
+def test_all_or_nothing_reaches_the_archive(home, trouble, step, store):
+    trouble[step] = 99
     tracks = _tracks(str(home / "t"))
-    assert archive_recording(*tracks, "sang", {}) is None
+    assert store(*tracks, "sang", {}) is None
     assert all(os.path.isfile(t) for t in tracks)
     assert os.listdir(raw_archive_dir()) == []
+
+
+def test_originals_are_never_touched(home):
+    """Kun kalderen rydder op, og først når den har fået en mappe tilbage."""
+    tracks = _tracks(str(home / "t"))
+    assert archive_recording(*tracks, "sang", {})
+    assert all(os.path.isfile(t) for t in tracks)
+
+
+def test_power_cut_in_the_middle_leaves_no_half_recording(home, monkeypatch,
+                                                          free):
+    """Processen dør mellem de to spor."""
+    copy2 = rawarchive.shutil.copy2
+
+    class PowerCut(BaseException):
+        pass
+
+    def copy_(src, dst):
+        if src.endswith("melodi.wav"):
+            raise PowerCut
+        return copy2(src, dst)
+    monkeypatch.setattr(rawarchive.shutil, "copy2", copy_)
+    tracks = _tracks(str(home / "t"))
+    with pytest.raises(PowerCut):
+        archive_recording(*tracks, "2026-01-01_10-00-00_Sang", {})
+    assert all(os.path.isfile(t) for t in tracks)
+    assert list_recordings() == []
+    prune_archive()                     # næste start af appen
+    assert os.listdir(raw_archive_dir()) == []
+
+
+def test_a_bad_copy_is_not_accepted(home, monkeypatch):
+    monkeypatch.setattr(rawarchive, "_PAUSE_S", 0)
+    monkeypatch.setattr(rawarchive.shutil, "copy2",
+                        lambda src, dst: open(dst, "wb").close())
+    assert archive_recording(*_tracks(str(home / "t")), "sang", {}) is None
 
 
 def test_tracks_are_archived_even_without_info(home, monkeypatch):

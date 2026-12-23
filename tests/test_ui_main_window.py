@@ -510,6 +510,16 @@ def test_trouble_after_the_save_is_not_a_failed_save(window, messages,
     assert not any("IKKE GEMT" in d for d in _archive_dirs())
 
 
+def test_a_song_being_saved_is_not_offered_as_forgotten(window, messages):
+    window.fake_mix.mode = "block"
+    _record_and_save(window)
+    window._offer_recovery()
+    assert messages.shown == [] and window.pending is None
+    window.fake_mix.release.set()
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+
+
 def test_the_list_waits_until_the_song_is_saved(window, monkeypatch):
     opened = []
     monkeypatch.setattr(mw, "RecordingsDialog", lambda *a: opened.append(a))

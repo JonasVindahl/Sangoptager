@@ -126,7 +126,7 @@ class SaveWorker(QThread):
 
             total = retag_folder(dest_dir, album, self._settings.artist)
 
-            # MP3'en er på plads — flyt de rå spor til "sort boks"-arkivet,
+            # MP3'en er på plads — læg de rå spor i "sort boks"-arkivet,
             # så en skæv optagelse kan re-mixes i stedet for at synges om
             mic, loop = self._result.mic, self._result.loop
             archived = archive_recording(
@@ -155,8 +155,8 @@ class SaveWorker(QThread):
             if not archived:
                 # Sporene slettes ikke: de bliver liggende, og næste Optag
                 # spørger, hvad der skal ske med dem
-                text = ("Sangen er gemt, men de rå spor kunne ikke flyttes "
-                        "til arkivet.")
+                text = ("Sangen er gemt, men de rå spor kunne ikke lægges i "
+                        "arkivet.")
             self.done.emit(text)
         except Exception as exc:
             # ALT fanges: en fejl, der slap ud her, efterlod tidligere knappen
@@ -174,7 +174,13 @@ class SaveWorker(QThread):
             if self._unsaved_copy:
                 # En kopi med "IKKE GEMT" i navnet ville kun vildlede nu
                 shutil.rmtree(self._unsaved_copy, ignore_errors=True)
-            _cleanup_temp()
+            # Blev de liggende, fordi noget holdt filerne et øjeblik, ville
+            # næste Optag spørge til en sang, der allerede er gemt
+            for _ in range(6):
+                _cleanup_temp()
+                if not os.path.isdir(temp_recording_dir()):
+                    break
+                time.sleep(0.5)
             # Pakkes til sidst, så et strømsvigt midt i det højst koster
             # pakningen
             pack_tracks(archived)
@@ -1252,7 +1258,9 @@ class MainWindow(QMainWindow):
     # ── Gendannelse efter crash ────────────────────────────────────────────
 
     def _offer_recovery(self):
-        if self.pending is not None or self.recording:
+        # Mens der gemmes, er sporene i temp-mappen den sang, der er på vej i
+        # hus, og ikke en, der er glemt
+        if self.pending is not None or self.recording or self._save_busy:
             return
         recovered = _pending_recording()
         if recovered is None:
