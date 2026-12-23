@@ -43,11 +43,13 @@ class Settings:
     # audio/autobalance.py), og balance er finjustering omkring det. Også
     # slået til for en config fra før v1.18.0, der ikke har nøglen
     auto_balance: bool = True
-    # Sidste gang mikrofonen blev stemt: dato (ÅÅÅÅ-MM-DD), hvilken mikrofon,
-    # og hvor dens loft lå (se audio/capture.Levels)
+    # Sidste gang mikrofonen blev stemt: dato (ÅÅÅÅ-MM-DD) og hvilken mikrofon
     tuned_on: str = ""
     tuned_mic: str = ""
+    # Mikrofonens loft (se audio/capture.Levels), og hvilken mikrofon det er
+    # fundet på
     mic_ceiling: float = 1.0
+    ceiling_mic: str = ""
     # Sat, når stemmen er blevet forvrænget siden sidste stemning
     needs_tuning: bool = False
 
@@ -66,7 +68,7 @@ class Settings:
         for key in ("output_dir", "artist", "balance", "mic_device",
                     "loop_device", "window_geometry", "normalize",
                     "auto_balance", "tuned_on", "tuned_mic", "mic_ceiling",
-                    "needs_tuning"):
+                    "ceiling_mic", "needs_tuning"):
             if key in data:
                 setattr(settings, key, data[key])
         settings.balance = min(1.0, max(0.0, float(settings.balance)))

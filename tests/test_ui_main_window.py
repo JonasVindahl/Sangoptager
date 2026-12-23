@@ -479,6 +479,46 @@ def test_a_failed_packing_does_not_fail_the_save(window, messages, monkeypatch):
     assert sorted(os.listdir(folder)) == ["info.json", LOOP_FILENAME, MIC_FILENAME]
 
 
+def test_nothing_is_deleted_when_the_archive_fails(window, messages, monkeypatch):
+    """Sangen er gemt, men sporene kunne ikke flyttes. Hverken de eller en
+    kopi fra et tidligere forsøg må forsvinde."""
+    window.fake_mix.mode = MixdownError("ffmpeg fejlede: testfejl")
+    _record_and_save(window, "Sang")
+    assert wait_until(lambda: "Kunne ikke gemme" in messages.titles(), 5000)
+    window.fake_mix.mode = "ok"
+    monkeypatch.setattr(mw, "archive_recording", lambda *a: None)
+    FakeSaveDialog.actions.append(("save", "Sang", 0.5))
+    press_record(window)
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    assert "gemt" in window.status.currentMessage()
+    assert "arkivet" in window.status.currentMessage()
+    assert _temp_tracks() == [LOOP_FILENAME, MIC_FILENAME]
+    assert any("IKKE GEMT" in d for d in _archive_dirs())
+
+
+def test_trouble_after_the_save_is_not_a_failed_save(window, messages,
+                                                     monkeypatch):
+    def locked(folder):
+        raise PermissionError(13, "låst")
+    monkeypatch.setattr(mw, "pack_tracks", locked)
+    _record_and_save(window, "Sang")
+    assert wait_until(lambda: window.record_btn.state == "idle"
+                      and not _saving(window), 5000)
+    assert messages.shown == []
+    assert "Sangen er gemt" in window.status.currentMessage()
+    assert not any("IKKE GEMT" in d for d in _archive_dirs())
+
+
+def test_the_list_waits_until_the_song_is_saved(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(mw, "RecordingsDialog", lambda *a: opened.append(a))
+    window.fake_mix.mode = "block"
+    _record_and_save(window)
+    window.recordings_btn.click()
+    assert opened == [] and "Vent" in window.status.currentMessage()
+
+
 # ── M: stemning ────────────────────────────────────────────────────────────
 
 
@@ -527,6 +567,18 @@ def test_another_microphone_is_not_tuned(window, tune):
     window.recorder.mic_label = "Mikrofon (Webcam)"
     window._show_idle()
     assert "ikke stemt endnu" in window.voice_row.text
+
+
+def test_the_ceiling_belongs_to_one_microphone(window, tune):
+    """Windows kan selv skifte standardmikrofon. Den nye må ikke arve loftet,
+    men et skift af melodikilde må heller ikke få det glemt."""
+    tune.outcome = dict(ceiling=0.6)
+    window.tune_btn.click()
+    window._reset_recorder()                    # samme mikrofon
+    assert window.recorder.mic_ceiling == 0.6
+    window.settings.ceiling_mic = "Mikrofon (En anden)"
+    window._reset_recorder()
+    assert window.recorder.mic_ceiling == 1.0
 
 
 def test_a_distorted_song_asks_for_tuning_until_it_is_done(window, tune):

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import sys
 
+from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
 from . import __version__
@@ -11,7 +14,27 @@ from .logsetup import log, setup_logging
 from .rawarchive import prune_archive
 from .singleinstance import SingleInstanceServer, notify_existing_instance
 from .ui.main_window import MainWindow
+from .ui.save_dialog import _orphaned_workers
 from .ui.theme import apply_theme
+
+
+# Så længe får baggrundstråde til at blive færdige, når appen lukkes
+_THREAD_WAIT_MS = 3000
+
+
+def _leave(window: MainWindow, code: int) -> int:
+    """Afslut, også hvis en tråd hænger (biblioteket ligger på et drev, der
+    ikke svarer). Nedlægges en QThread, mens den kører, river den processen
+    ned med en fejlboks. Alt er gemt, når vi når hertil: vinduet lukker ikke
+    under en optagelse eller et gem."""
+    stuck = [t for t in (*window.findChildren(QThread), *_orphaned_workers)
+             if t.isRunning() and not t.wait(_THREAD_WAIT_MS)]
+    if stuck:
+        log.warning("Lukker uden at vente på: %s",
+                    ", ".join(type(t).__name__ for t in stuck))
+        logging.shutdown()
+        os._exit(code)
+    return code
 
 
 def main() -> int:
@@ -47,7 +70,7 @@ def main() -> int:
     window.show()
     window.activateWindow()
     window.raise_()
-    return app.exec()
+    return _leave(window, app.exec())
 
 
 if __name__ == "__main__":

@@ -244,3 +244,16 @@ def test_ceiling_found_while_tuning_is_used_in_the_next_recording(tmp_path):
     assert rec.read_mic_levels().ceiling == 0.4
     assert rec._backend.loop_writer.ceiling == 1.0
     rec.stop()
+
+
+def test_a_recording_takes_the_microphone_from_the_tuning(tmp_path):
+    from sangoptager.audio.capture import DualRecorder
+
+    streams = [FakeStream(), FakeStream(), FakeStream(), FakeStream()]
+    recorder = DualRecorder.__new__(DualRecorder)
+    recorder._backend = _windows_backend(list(streams))
+    recorder.start_monitor()
+    recorder.start(str(tmp_path))
+    assert streams[0].closed and recorder._backend.monitor is None
+    assert recorder._backend.mic_writer is not None
+    recorder._backend.stop()

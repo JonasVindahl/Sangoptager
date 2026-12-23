@@ -503,8 +503,8 @@ class DualRecorder:
     """Optager mikrofon + systemlyd til to WAV-filer i en given mappe.
 
     mic_name/loop_name er enhedsnavne fra list_mics()/list_loopbacks();
-    None betyder systemets standardenhed. mic_ceiling er loftet fra sidste
-    stemning (se Levels.ceiling).
+    None betyder systemets standardenhed. Sæt mic_ceiling til loftet fra
+    sidste gang (se Levels.ceiling), hvis det er den samme mikrofon.
 
     Brug:
         rec = DualRecorder(mic_name=..., loop_name=...)
@@ -516,15 +516,21 @@ class DualRecorder:
     måling, men intet bliver skrevet, og en optagelse på disken røres ikke.
     """
 
-    def __init__(self, mic_name: str | None = None, loop_name: str | None = None,
-                 mic_ceiling: float = 1.0):
+    def __init__(self, mic_name: str | None = None, loop_name: str | None = None):
         if IS_WINDOWS:
             self._backend = _WindowsBackend(mic_name, loop_name)
         else:
             self._backend = _DevBackend(mic_name)
-        self._backend.mic_ceiling = mic_ceiling
         self._start_time: float | None = None
         self._duration: float = 0.0
+
+    @property
+    def mic_ceiling(self) -> float:
+        return self._backend.mic_ceiling
+
+    @mic_ceiling.setter
+    def mic_ceiling(self, value: float):
+        self._backend.mic_ceiling = value
 
     def read_mic_levels(self) -> Levels:
         return self._backend.read_mic_levels()
@@ -579,6 +585,10 @@ class DualRecorder:
         return self._backend.list_loopbacks()
 
     def start(self, out_dir: str):
+        if self._backend.monitor:
+            # En optagelse går forud for stemningen. To strømme på den samme
+            # mikrofon kan få den ene til at levere stilhed
+            self.stop_monitor()
         os.makedirs(out_dir, exist_ok=True)
         self._backend.start(out_dir)
         self._start_time = time.monotonic()

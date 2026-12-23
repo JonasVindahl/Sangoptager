@@ -100,11 +100,64 @@ def test_the_newest_recording_survives_a_full_disk(home, free):
     """Er disken fuld af noget andet, hjælper det ikke at slette alt. Den
     seneste sang er den, der oftest skal rapporteres."""
     for i in range(3):
-        dest = archive_recording(*_tracks(str(home / f"t{i}")), f"sang_{i}", {})
+        dest = archive_recording(*_tracks(str(home / f"t{i}")), f"2026-01-0{i + 1}_10-00-00_Sang", {})
         os.utime(dest, (1_700_000_000 + i, 1_700_000_000 + i))
     free["free"] = 0
     prune_archive()
-    assert os.listdir(raw_archive_dir()) == ["sang_2"]
+    assert os.listdir(raw_archive_dir()) == ["2026-01-03_10-00-00_Sang"]
+
+
+def test_folders_the_app_did_not_make_are_never_removed(home, free):
+    for name in ("Mine egne filer", "2026-01-01_10-00-00_Gammel",
+                 "2026-01-02_10-00-00_Ny"):
+        os.makedirs(os.path.join(raw_archive_dir(), name))
+    free["free"] = 0
+    prune_archive()
+    assert sorted(os.listdir(raw_archive_dir())) == [
+        "2026-01-02_10-00-00_Ny", "Mine egne filer"]
+
+
+# ── Kan sporene ikke flyttes ───────────────────────────────────────────────
+
+
+@pytest.fixture
+def move(monkeypatch):
+    """Styr, hvor mange gange melodisporet er låst (fx af antivirus)."""
+    state = {"locked": 0}
+    real = rawarchive.shutil.move
+
+    def move_(src, dst):
+        if src.endswith("melodi.wav") and state["locked"] > 0:
+            state["locked"] -= 1
+            raise PermissionError(13, "låst")
+        return real(src, dst)
+    monkeypatch.setattr(rawarchive.shutil, "move", move_)
+    monkeypatch.setattr(rawarchive, "_MOVE_PAUSE_S", 0)
+    return state
+
+
+def test_a_short_lock_is_waited_out(home, move):
+    move["locked"] = 2
+    dest = archive_recording(*_tracks(str(home / "t")), "sang", {"titel": "A"})
+    assert sorted(os.listdir(dest)) == ["info.json", "melodi.wav", "mic.wav"]
+
+
+def test_both_tracks_stay_when_one_cannot_be_moved(home, move):
+    """Ellers lå det ene spor i arkivet og det andet i temp-mappen, hvor
+    næste optagelse ville slette det."""
+    move["locked"] = 99
+    tracks = _tracks(str(home / "t"))
+    assert archive_recording(*tracks, "sang", {}) is None
+    assert all(os.path.isfile(t) for t in tracks)
+    assert os.listdir(raw_archive_dir()) == []
+
+
+def test_tracks_are_archived_even_without_info(home, monkeypatch):
+    def full(*args, **kw):
+        raise OSError(28, "disken er fuld")
+    monkeypatch.setattr(rawarchive.json, "dump", full)
+    dest = archive_recording(*_tracks(str(home / "t")), "sang", {})
+    assert dest and os.path.isfile(os.path.join(dest, "mic.wav"))
 
 
 # ── Listen til "Optagelser" ────────────────────────────────────────────────

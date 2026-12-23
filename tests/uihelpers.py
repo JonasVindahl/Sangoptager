@@ -78,11 +78,11 @@ class StubRecorder:
     # Måletallene på det spor, stop() leverer for stemmen
     mic_stats: dict = {}
 
-    def __init__(self, mic_name=None, loop_name=None, mic_ceiling=1.0):
+    def __init__(self, mic_name=None, loop_name=None):
         self.has_loopback = True
         self.mic_label = "Mikrofon (Testmikrofon)"
         self.loop_label = "Højttalere (Testlydkort)"
-        self.mic_ceiling = mic_ceiling
+        self.mic_ceiling = 1.0
         self.mic_levels = Levels(0.1, 0.25)          # -12 dB: passer
         self.loop_levels = Levels(0.1, 0.3)
         self.monitoring = False

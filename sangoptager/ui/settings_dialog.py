@@ -26,7 +26,7 @@ from ..rawarchive import archive_size, raw_archive_dir
 from ..settings import Settings
 from ..update import UpdateCheckWorker
 from .dates import size_text
-from .widgets import CheckBox
+from .widgets import CheckBox, Shrinkable, screen_room
 
 DEFAULT_DEVICE = "Windows' standard"
 
@@ -84,8 +84,10 @@ class SettingsDialog(QDialog):
         self._update_worker: UpdateCheckWorker | None = None
         self._size_worker: _SizeWorker | None = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 18)
+        outer.setSpacing(14)
+        layout = QVBoxLayout()
         layout.setSpacing(14)
 
         self._mic_row = self._device_row("Mikrofon", "mic_device", mics)
@@ -136,12 +138,13 @@ class SettingsDialog(QDialog):
         self._artist_edit.setAccessibleName("Kunstner")
         artist.addWidget(self._artist_edit)
         layout.addLayout(artist)
+        outer.addWidget(Shrinkable(layout), 1)
 
         close = QPushButton("Færdig")
         close.setObjectName("primary")
         close.setDefault(True)
         close.clicked.connect(self.accept)
-        layout.addWidget(close)
+        outer.addWidget(close)
         close.setFocus()
 
         self._size_worker = _SizeWorker(self)
@@ -149,8 +152,15 @@ class SettingsDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._fit_height()
         if not self._size_worker.isRunning():
             self._size_worker.start()
+
+    def _fit_height(self):
+        lay = self.layout()
+        lay.activate()
+        self.resize(self.width(), min(lay.totalHeightForWidth(self.width()),
+                                      screen_room(self)))
 
     def _show_size(self, count: int, size: int):
         songs = "1 sang" if count == 1 else f"{count} sange"
@@ -226,6 +236,7 @@ class SettingsDialog(QDialog):
             log.info("Sync-mappe ændret til %s", chosen)
             self._settings.output_dir = chosen
             self._dir_row.value.setText(chosen)
+            self._fit_height()
 
     def _open(self, path: str):
         if os.path.isdir(path):

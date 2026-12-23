@@ -109,6 +109,9 @@ er der ingen vej, hvor optagelsen forsvinder af sig selv.
 - To tryk på Optag/Stop inden for 0,4 sekund tæller som ét, og en holdt
   mellemrumstast gentager ikke. Tidligere kunne et dobbelttryk starte og
   stoppe en optagelse på under et sekund.
+- Kan de rå spor ikke flyttes til arkivet efter et gem, bliver de liggende, og
+  næste tryk på Optag spørger, hvad der skal ske med dem. Går noget galt i
+  oprydningen bagefter, meldes sangen stadig som gemt, for det er den.
 - Lydbalancen flytter sig ikke med musehjulet eller Home/End/PgUp/PgDn, så den
   ikke ændres ved et uheld, mens der scrolles.
 - Stemmes mikrofonen fra gem-dialogen, røres den ventende optagelse ikke, heller
@@ -213,9 +216,9 @@ Sporene pakkes som FLAC, der fylder omkring det halve af WAV og ikke ændrer en
 eneste sample. WAV-filen slettes først, når FLAC-filen er læst tilbage og
 kontrolleret. En sang på fire minutter fylder anslået 40-60 MB, altså omtrent
 4-6 GB pr. 100 sange. Er der **under 10 GB fri** på disken, slettes de ældste
-spor, til der er plads igen: ved start og efter hvert gem. Den nyeste optagelse
-og kopier mærket `IKKE GEMT` slettes aldrig, og MP3'erne i sync-mappen røres
-ikke. Under Indstillinger står, hvor mange der er, og hvor meget de fylder.
+spor, til der er plads igen: ved start og efter hvert gem. Den nyeste optagelse,
+kopier mærket `IKKE GEMT` og mapper, appen ikke selv har lavet, slettes aldrig,
+og MP3'erne i sync-mappen røres ikke. Under Indstillinger står, hvor mange der er, og hvor meget de fylder.
 
 **Selv-opdatering:** Appen tjekker GitHub Releases ved opstart. Er der en ny
 version, vises et banner med "Opdatér nu" — appen downloader, verificerer
@@ -281,7 +284,9 @@ lille lampe under optagelse. Der står altid et ord ved farven, så den aldrig
 bærer beskeden alene. Skriften er Atkinson Hyperlegible Next (SIL Open Font
 License, ligger i `sangoptager/ui/fonts/`), som er tegnet til at være let at
 læse for folk med nedsat syn, og ingen tekst er under 16 px. Knapperne bliver
-liggende samme sted, uanset hvad der vises.
+liggende samme sted, uanset hvad der vises. Er skærmen lav (1080 pixels ved
+175 % giver kun omkring 530), får advarslerne i gem-dialogen og rækkerne i
+Indstillinger en rullebjælke, så Gem og Færdig altid kan nås.
 
 ## Filformat (kompatibelt med det gamle bibliotek)
 

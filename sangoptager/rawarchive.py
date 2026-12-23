@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
@@ -31,6 +32,10 @@ from .settings import _config_dir
 
 # Så meget plads lader arkivet være fri på disken
 MIN_FREE_BYTES = 10 * 1024 ** 3
+
+# Forsøg på at flytte sporene til arkivet, og pausen imellem
+_MOVE_ATTEMPTS = 4
+_MOVE_PAUSE_S = 0.5
 
 # Står i mappenavnet på kopier af sange, der ikke blev gemt som MP3
 UNSAVED_MARK = "IKKE GEMT"
@@ -47,23 +52,53 @@ def raw_archive_dir() -> str:
     return os.path.join(_config_dir(), "raa_spor")
 
 
+def _move_all(tracks: list[str], dest: str) -> None:
+    """Flyt alle sporene eller ingen af dem."""
+    moved = []
+    try:
+        for path in tracks:
+            target = os.path.join(dest, os.path.basename(path))
+            shutil.move(path, target)
+            moved.append((path, target))
+    except OSError:
+        for path, target in moved:
+            shutil.move(target, path)
+        raise
+
+
 def archive_recording(mic_path: str | None, loop_path: str | None,
                       name: str, info: dict) -> str | None:
-    """Flyt rå spor + info.json til arkivet. Returnerer mappen (eller None)."""
+    """Flyt rå spor + info.json til arkivet. Returnerer mappen.
+
+    None betyder, at sporene ligger, hvor de lå, og at kalderen ikke må slette
+    dem. Et antivirusprogram kan holde filerne et øjeblik, lige når de er
+    skrevet, så der prøves et par gange."""
     tracks = [p for p in (mic_path, loop_path) if p and os.path.isfile(p)]
     if not tracks:
         return None
     dest = os.path.join(raw_archive_dir(), name)
+    for attempt in range(1, _MOVE_ATTEMPTS + 1):
+        try:
+            os.makedirs(dest, exist_ok=True)
+            _move_all(tracks, dest)
+            break
+        except OSError as exc:
+            log.warning("Kunne ikke arkivere rå spor (forsøg %d af %d): %s",
+                        attempt, _MOVE_ATTEMPTS, exc)
+            if attempt == _MOVE_ATTEMPTS:
+                try:
+                    os.rmdir(dest)      # kun hvis den er tom
+                except OSError:
+                    pass
+                return None
+            time.sleep(_MOVE_PAUSE_S)
     try:
-        os.makedirs(dest, exist_ok=True)
-        for path in tracks:
-            shutil.move(path, os.path.join(dest, os.path.basename(path)))
         with open(os.path.join(dest, INFO_FILENAME), "w", encoding="utf-8") as fh:
             json.dump(info, fh, indent=2, ensure_ascii=False)
-        return dest
     except OSError as exc:
-        log.warning("Kunne ikke arkivere rå spor: %s", exc)
-        return None
+        # Sporene er det vigtige, og de er på plads
+        log.warning("Kunne ikke skrive %s i arkivet: %s", INFO_FILENAME, exc)
+    return dest
 
 
 def copy_unsaved(mic_path: str | None, loop_path: str | None,
@@ -103,19 +138,24 @@ def _free_bytes(path: str) -> int:
 
 def prune_archive() -> None:
     """Slet de ældste optagelser, men kun mens der er for lidt plads på
-    disken. Den nyeste og kopier af ikke-gemte sange bliver altid liggende."""
+    disken. Den nyeste og kopier af ikke-gemte sange bliver altid liggende, og
+    mapper, appen ikke selv har lavet, røres ikke."""
     root = raw_archive_dir()
     try:
         # Mappenavnet begynder med dato og tid, så det sorterer efter alder.
         # Mappens egen dato duer ikke: den ændrer sig, når sporene pakkes
         folders = sorted(entry.name for entry in os.scandir(root)
-                         if entry.is_dir() and UNSAVED_MARK not in entry.name)
+                         if entry.is_dir() and _FOLDER.match(entry.name)
+                         and UNSAVED_MARK not in entry.name)
         for name in folders[:-1]:
             if _free_bytes(root) >= MIN_FREE_BYTES:
                 return
-            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
-            log.warning("Under %d GB fri på disken. Rå spor slettet: %s",
-                        MIN_FREE_BYTES // 1024 ** 3, name)
+            folder = os.path.join(root, name)
+            shutil.rmtree(folder, ignore_errors=True)
+            log.warning("Under %d GB fri på disken. Rå spor %s: %s",
+                        MIN_FREE_BYTES // 1024 ** 3,
+                        "kunne ikke slettes" if os.path.isdir(folder)
+                        else "slettet", name)
     except FileNotFoundError:
         return
     except OSError as exc:

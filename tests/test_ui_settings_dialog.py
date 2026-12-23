@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from sangoptager.settings import Settings
 from sangoptager.ui import settings_dialog as sd
 from sangoptager.ui.settings_dialog import DEFAULT_DEVICE, SettingsDialog
-from uihelpers import wait_until
+from uihelpers import pump, wait_until
 
 MICS = ["Mikrofon (G-Track Pro)", "Mikrofon (Webcam)"]
 SPEAKERS = ["Højttalere (Realtek)"]
@@ -130,3 +130,20 @@ def test_update_answers_are_plain_words(make):
     dlg._update_available(Info())
     assert "v99.0.0" in dlg._update_status.text()
     assert len(found) == 1
+
+
+@pytest.mark.parametrize("room", [440, 2000])
+@pytest.mark.parametrize("folder", [
+    "C:\\Sange",
+    "/tmp/en-lang-sti-uden-mellemrum/som-ombrydes-et-andet-sted/Sange",
+    "C:\\Users\\Navn Efternavn\\Documents\\Synkroniserede mapper\\Musik\\Sange"])
+def test_done_can_always_be_reached(qapp, make, monkeypatch, room, folder):
+    from sangoptager.ui.theme import apply_theme
+
+    apply_theme(qapp)       # højderne afhænger af skriften
+    monkeypatch.setattr(sd, "screen_room", lambda widget: room)
+    dlg = make(Settings(output_dir=folder))
+    pump(50)
+    assert dlg.height() <= room
+    bar = dlg.findChild(sd.Shrinkable).verticalScrollBar()
+    assert (bar.maximum() > 0) == (room == 440)

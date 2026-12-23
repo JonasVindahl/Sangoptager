@@ -26,7 +26,14 @@ from ..logsetup import log
 from ..settings import temp_recording_dir
 from . import theme
 from .dates import duration_text
-from .widgets import BalanceSlider, Lamp, link_button, show_message
+from .widgets import (
+    BalanceSlider,
+    Lamp,
+    Shrinkable,
+    link_button,
+    screen_room,
+    show_message,
+)
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -135,6 +142,7 @@ class SaveDialog(QDialog):
         self._preview_key: float | None = None
         self._preview_measured: dict | None = None
         self._leaving = False   # sat, når dialogen er på vej ud
+        self._tuning = False    # sat, mens mikrofonen stemmes herfra
         self._auto = auto
         self._on_tune = on_tune
 
@@ -156,8 +164,13 @@ class SaveDialog(QDialog):
             self._title_edit.setCompleter(completer)
         layout.addWidget(self._title_edit)
 
-        for notice in self._warnings():
-            layout.addLayout(self._notice_row(notice))
+        warnings = self._warnings()
+        if warnings:
+            notices = QVBoxLayout()
+            notices.setSpacing(16)
+            for notice in warnings:
+                notices.addLayout(self._notice_row(notice))
+            layout.addWidget(Shrinkable(notices))
 
         self._balance = BalanceSlider(balance, auto=auto)
         self._balance.valueChanged.connect(self._sync_auto_hint)
@@ -233,7 +246,12 @@ class SaveDialog(QDialog):
 
     def _tune(self, button: QPushButton, text: QLabel):
         self._stop_playback()       # ellers stemmes der efter højttaleren
-        if self._on_tune():
+        self._tuning = True
+        try:
+            tuned = self._on_tune()
+        finally:
+            self._tuning = False
+        if tuned:
             text.setText("Stemmen blev forvrænget i denne sang. Mikrofonen er "
                          "stemt til den næste.")
             button.hide()
@@ -331,8 +349,12 @@ class SaveDialog(QDialog):
         self._preview_path = path
         self._preview_measured = measured
         self._listen_btn.setEnabled(True)
+        self._listen_btn.setText("Lyt først")
         self._sync_auto_hint()
-        self._play(path)
+        if not self._tuning:
+            # Et mix, der blev bestilt før stemningen, må ikke begynde at
+            # spille ind i mikrofonen. Det ligger klar til næste tryk
+            self._play(path)
 
     def _current_key(self) -> float:
         return self._balance.value
@@ -359,7 +381,11 @@ class SaveDialog(QDialog):
         lay.activate()
         height = (lay.totalHeightForWidth(self.width())
                   if lay.hasHeightForWidth() else self.sizeHint().height())
-        self.setFixedHeight(max(height, self.sizeHint().height()))
+        self.setFixedHeight(min(height, screen_room(self)))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_height()      # først nu er det kendt, hvilken skærm det er
 
     def _preview_failed(self, message: str):
         if self._leaving:

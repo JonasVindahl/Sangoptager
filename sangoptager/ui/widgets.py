@@ -3,14 +3,16 @@ balance-skyderen, linjerne i hovedvinduet og beskedbokse med danske knapper."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
     QStyle,
@@ -109,6 +111,70 @@ def link_button(text: str, focus=Qt.TabFocus) -> QPushButton:
     button.setFocusPolicy(focus)
     button.setAutoDefault(False)
     return button
+
+
+def screen_room(widget: QWidget) -> int:
+    """Så højt må et vindue være, hvis knapperne i bunden skal kunne nås: det
+    ledige på skærmen uden proceslinjen og vinduets egen titellinje."""
+    return widget.screen().availableGeometry().height() - 40
+
+
+class Shrinkable(QScrollArea):
+    """Den del af et vindue, der får en rullebjælke, når skærmen er for lav.
+    Ved 175 % forstørrelse er der kun omkring 530 pixels, og før kunne Gem
+    ende under skærmens kant. Ellers ser den ud som det, der er i den."""
+
+    _MIN_HEIGHT = 90
+
+    def __init__(self, content: QVBoxLayout, parent=None):
+        super().__init__(parent)
+        body = QWidget()
+        body.setObjectName("plain")
+        content.setContentsMargins(0, 0, 0, 0)
+        body.setLayout(content)
+        self.setWidget(body)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        policy = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        # Ellers måles teksterne med Qts egen skrift, til vinduet er vist
+        for child in body.findChildren(QWidget):
+            child.ensurePolished()
+
+    def _sync_bar(self):
+        """Qt lader en rullebjælke blive, når den først har været fremme: den
+        gør teksten smallere, og så er der brug for den. Derfor afgøres det
+        her, ud fra pladsen uden den."""
+        needed = self.heightForWidth(self.width()) > self.height()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn if needed
+                                        else Qt.ScrollBarAlwaysOff)
+
+    def resizeEvent(self, event):
+        self._sync_bar()
+        super().resizeEvent(event)
+
+    def eventFilter(self, watched, event):
+        result = super().eventFilter(watched, event)
+        if watched is self.widget() and event.type() == QEvent.LayoutRequest:
+            self._sync_bar()        # en tekst er blevet længere eller kortere
+        return result
+
+    def heightForWidth(self, width: int) -> int:
+        layout = self.widget().layout()
+        if layout.hasHeightForWidth():
+            return layout.totalHeightForWidth(width)
+        return layout.totalSizeHint().height()
+
+    def sizeHint(self) -> QSize:
+        width = self.widget().sizeHint().width()
+        return QSize(width, self.heightForWidth(max(width, self.width())))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.widget().minimumSizeHint().width(),
+                     min(self._MIN_HEIGHT, self.sizeHint().height()))
 
 
 class CheckBox(QCheckBox):

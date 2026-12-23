@@ -190,7 +190,9 @@ QWidget#banner {{
 }}
 QWidget#songRow {{ border-bottom: 1px solid {LINE}; }}
 QScrollArea, QWidget#plain {{ background: transparent; border: none; }}
-QScrollBar:vertical {{ background: transparent; width: 14px; margin: 2px; }}
+QScrollBar:vertical {{
+    background: transparent; width: 18px; margin: 2px 2px 2px 6px;
+}}
 QScrollBar::handle:vertical {{
     background: {EDGE}; border-radius: 5px; min-height: 36px;
 }}

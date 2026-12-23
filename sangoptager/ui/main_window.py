@@ -145,21 +145,19 @@ class SaveWorker(QThread):
                      version=__version__,
                      maaling=measured),
             )
-            if self._unsaved_copy:
-                # Sangen er gemt nu, så en kopi med "IKKE GEMT" i navnet
-                # ville kun vildlede
-                shutil.rmtree(self._unsaved_copy, ignore_errors=True)
-            _cleanup_temp()
-            # Sangen er i hus, og sporene ligger i arkivet. Først nu pakkes
-            # de, så et strømsvigt midt i det højst koster pakningen
             if archived:
-                pack_tracks(archived)
-                prune_archive()
+                self._tidy_up(archived)
             log.info("Gemt '%s' → %s (balance=%.2f, normalize=%s, auto=%s)",
                      self._title, dest, self._balance,
                      self._settings.normalize, self._auto)
             songs = "1 sang" if total == 1 else f"{total} sange"
-            self.done.emit(f"Sangen er gemt. {songs} i {album}.")
+            text = f"Sangen er gemt. {songs} i {album}."
+            if not archived:
+                # Sporene slettes ikke: de bliver liggende, og næste Optag
+                # spørger, hvad der skal ske med dem
+                text = ("Sangen er gemt, men de rå spor kunne ikke flyttes "
+                        "til arkivet.")
+            self.done.emit(text)
         except Exception as exc:
             # ALT fanges: en fejl, der slap ud her, efterlod tidligere knappen
             # på "Gemmer…", og næste Optag slettede så den ikke-gemte sang
@@ -167,6 +165,22 @@ class SaveWorker(QThread):
             detail = (str(exc) if isinstance(exc, MixdownError)
                       else f"{type(exc).__name__}: {exc}")
             self.failed.emit(detail, self._copy_unsaved(now, detail))
+
+    def _tidy_up(self, archived: str):
+        """Sangen er i hus, og de rå spor ligger i arkivet. Går noget galt
+        herfra, er det ærgerligt, men sangen er stadig gemt, og det må ikke
+        blive meldt som andet."""
+        try:
+            if self._unsaved_copy:
+                # En kopi med "IKKE GEMT" i navnet ville kun vildlede nu
+                shutil.rmtree(self._unsaved_copy, ignore_errors=True)
+            _cleanup_temp()
+            # Pakkes til sidst, så et strømsvigt midt i det højst koster
+            # pakningen
+            pack_tracks(archived)
+            prune_archive()
+        except Exception:
+            log.exception("Oprydningen efter gem fejlede. Sangen er gemt")
 
     def _copy_unsaved(self, now: datetime.datetime, detail: str) -> str:
         """Læg straks en kopi af de rå spor i arkivet. Sporene i temp-mappen
@@ -570,8 +584,6 @@ class MainWindow(QMainWindow):
                                 on_update_found=self._update_found)
         dialog.exec()
         if dialog.devices_changed:
-            self.settings.mic_ceiling = 1.0     # hørte til den gamle mikrofon
-            self._save_settings()
             self._reset_recorder()
         if self.settings.output_dir != old_output:
             self._refresh_titles()
@@ -582,8 +594,11 @@ class MainWindow(QMainWindow):
             self.recorder = DualRecorder(
                 mic_name=self.settings.mic_device,
                 loop_name=self.settings.loop_device,
-                mic_ceiling=self.settings.mic_ceiling,
             )
+            # Loftet hører til én bestemt mikrofon. Windows kan selv have
+            # skiftet standardmikrofon siden sidst
+            if self.recorder.mic_label == self.settings.ceiling_mic:
+                self.recorder.mic_ceiling = self.settings.mic_ceiling
         except Exception as exc:  # manglende driver/enhed må ikke crashe appen
             self.recorder = None
             self._audio_error = f"{type(exc).__name__}: {exc}"
@@ -647,7 +662,7 @@ class MainWindow(QMainWindow):
             self._reset_recorder()
             return False
         s = self.settings
-        s.mic_ceiling = dialog.ceiling
+        self._remember_ceiling(dialog.ceiling)
         if dialog.tuned:
             s.tuned_on = datetime.date.today().isoformat()
             s.tuned_mic = self.recorder.mic_label or ""
@@ -656,9 +671,18 @@ class MainWindow(QMainWindow):
         self._show_idle()
         return dialog.tuned
 
+    def _remember_ceiling(self, ceiling: float):
+        self.settings.mic_ceiling = ceiling
+        self.settings.ceiling_mic = (self.recorder.mic_label or ""
+                                     if self.recorder else "")
+
     def _open_recordings(self):
         if self.recording:
             self.status.showMessage("Stop optagelsen først.")
+            return
+        if self._save_busy:
+            # Sporene pakkes, og en rapport ville kopiere dem midt i det
+            self.status.showMessage("Vent lidt. Sangen er ved at blive gemt.")
             return
         RecordingsDialog(self.settings.output_dir, self).exec()
 
@@ -921,7 +945,7 @@ class MainWindow(QMainWindow):
             _log_recording(self.pending)
             mic = self.pending.mic
             if mic is not None:
-                self.settings.mic_ceiling = mic.ceiling
+                self._remember_ceiling(mic.ceiling)
                 if mic.clipped_seconds >= CLIPPING_S:
                     self.settings.needs_tuning = True
                 self._save_settings()

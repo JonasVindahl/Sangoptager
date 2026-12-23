@@ -252,3 +252,86 @@ def test_days_are_said_in_words():
     assert day_text(datetime.date(2026, 12, 22), today) == "i går"
     assert day_text(datetime.date(2026, 5, 1), today) == "1. maj"
     assert day_text(datetime.date(2025, 12, 31), today) == "31. december 2025"
+
+
+# ── Prøvelyt og stemning på samme tid ──────────────────────────────────────
+
+
+def test_a_finished_preview_never_plays_into_the_tuning(dialog):
+    """Mixet kan blive færdigt, mens der stemmes. Begyndte det at spille, ville
+    mikrofonen blive stemt efter højttaleren."""
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    _start_preview(dialog)
+
+    def tune():
+        dialog.mix.release.set()
+        assert wait_until(lambda: dialog._listen_btn.isEnabled(), 5000)
+        assert dialog.played == []
+        return False
+    dialog._on_tune = tune
+    dialog._tune(QPushButton(), QLabel())
+    assert dialog.played == []
+    assert dialog._listen_btn.text() == "Lyt først"
+    dialog._on_listen()                 # ligger klar, og mixes ikke igen
+    assert len(dialog.played) == 1 and dialog.mix.calls == 1
+
+
+# ── Lave skærme ────────────────────────────────────────────────────────────
+
+
+def _troubled(folder):
+    """En optagelse, der giver så mange advarsler som muligt på én gang."""
+    from sangoptager.audio.capture import GapReport
+
+    result = make_result(folder)
+    result.duration = 200.0
+    result.mic.clipped_seconds = 12.0
+    result.mic.write_failed = True
+    result.mic.overflows = 3
+    result.loop.tail_silence = 40.0
+    result.loop.gaps = GapReport(4, 9.0)
+    return result
+
+
+@pytest.fixture
+def themed(qapp):
+    """Højderne afhænger af skriften, så de måles med appens egen."""
+    from sangoptager.ui.theme import apply_theme
+
+    apply_theme(qapp)
+
+
+@pytest.mark.parametrize("room", [440, 530, 2000])
+def test_gem_can_always_be_reached(themed, home, messages, monkeypatch, room):
+    """1080 pixels ved 175 % giver omkring 530. Med flere advarsler lå Gem
+    under skærmens kant."""
+    from PySide6.QtCore import QPoint
+
+    monkeypatch.setattr(sd, "screen_room", lambda widget: room)
+    dlg = sd.SaveDialog(_troubled(temp_recording_dir()), 0.5, True,
+                        on_tune=lambda: False)
+    dlg.show()
+    pump(50)
+    assert dlg.height() <= room
+    save = next(b for b in dlg.findChildren(sd.QPushButton)
+                if b.text() == "Gem")
+    assert (save.mapTo(dlg, QPoint(0, save.height())).y()
+            <= dlg.contentsRect().bottom() + 1)
+    assert save.height() >= save.minimumSizeHint().height()
+    bar = dlg.findChild(sd.Shrinkable).verticalScrollBar()
+    assert (bar.maximum() > 0) == (room < 2000)
+    dlg.close()
+    shiboken6.delete(dlg)
+
+
+def test_one_warning_needs_no_scroll_bar(themed, home, messages, monkeypatch):
+    monkeypatch.setattr(sd, "screen_room", lambda widget: 700)
+    result = make_result(temp_recording_dir())
+    result.mic.clipped_seconds = 12.0
+    dlg = sd.SaveDialog(result, 0.5, True, on_tune=lambda: False)
+    dlg.show()
+    pump(50)
+    assert dlg.findChild(sd.Shrinkable).verticalScrollBar().maximum() == 0
+    dlg.close()
+    shiboken6.delete(dlg)
