@@ -31,7 +31,8 @@ _PAGE = 20
 
 
 def _when_text(rec: Recording) -> str:
-    text = f"{day_text(rec.when.date())} {rec.when:%H.%M}"
+    # "kl." skal med: "i dag 15.12" ligner en dato i december
+    text = f"{day_text(rec.when.date())} kl. {rec.when:%H.%M}"
     if rec.unsaved:
         text += ", ikke gemt"
     if rec.reported:
@@ -225,9 +226,9 @@ class ReportDialog(QDialog):
         title = QLabel("Rapporten er gemt")
         title.setObjectName("heading")
         layout.addWidget(title)
-        text = QLabel("Den når frem til Jonas gennem sync-mappen, når PC'en "
-                      "er på nettet. Når Jonas svarer, står svaret ud for "
-                      "sangen under Optagelser.")
+        text = QLabel("Den når frem til Jonas, når PC'en er på nettet. Når "
+                      "Jonas svarer, står svaret ud for sangen under "
+                      "Optagelser.")
         text.setWordWrap(True)
         layout.addWidget(text)
         layout.addSpacing(8)

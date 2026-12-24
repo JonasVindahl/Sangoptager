@@ -143,5 +143,5 @@ def test_the_list_shows_what_was_reported(show, monkeypatch):
     monkeypatch.setattr(rd, "ReportDialog", Sent)
     dlg = show(RecordingsDialog, "")
     _report_buttons(dlg)[0].click()
-    assert any("rapporteret i dag" in label.text()
+    assert any(label.text() == "1. marts kl. 12.00, rapporteret i dag"
                for label in dlg.findChildren(rd.QLabel))
