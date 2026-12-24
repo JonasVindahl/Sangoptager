@@ -1,25 +1,28 @@
-"""Custom widgets: pro-audio niveaumeter med peak-hold og klip-visning,
-balance-slider, den store optage-knap med pulserende REC-indikator og
-beskedbokse med danske knapper."""
+"""Appens egne widgets: måleren med tre felter, den store optageknap, uret,
+balance-skyderen, linjerne i hovedvinduet og beskedbokse med danske knapper."""
 
 from __future__ import annotations
 
-import math
-
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSlider,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
 
 from ..audio.autobalance import balance_offset_db
+from ..audio.tuning import Level, Reading
 from . import theme
 
 # ── Beskedbokse ──────────────────────────────────────────────────────────────
@@ -97,162 +100,364 @@ def _danish_details_button(box: QMessageBox) -> None:
     relabel()
 
 
-# ── Niveaumeter ──────────────────────────────────────────────────────────────
-
-# Peak-stregen falder ca. 12 dB/sek. Ved 80 ms mellem opdateringer bliver det
-# knap 1 dB pr. kald — langsomt nok til at nå at aflæse toppene.
-_PEAK_FALL = 1.0 / -theme.METER_FLOOR_DB
+# ── Små byggesten ────────────────────────────────────────────────────────────
 
 
-class _MeterBar(QWidget):
-    """Bjælken: RMS-fyld, hvid peak-hold-streg og rød klip-markering.
+def link_button(text: str, focus=Qt.TabFocus) -> QPushButton:
+    """En knap, der ser ud som et link: til det, der sjældent bruges."""
+    button = QPushButton(text)
+    button.setObjectName("link")
+    button.setCursor(Qt.PointingHandCursor)
+    button.setFocusPolicy(focus)
+    button.setAutoDefault(False)
+    return button
 
-    Fyld og streg ligger på den samme dB-akse (theme.meter_position), så
-    afstanden mellem dem er stemmens dynamik, og stregens plads i farverne
-    viser, hvor tæt toppene er på loftet. Farverne siger altså noget om
-    peak-stregen — fyldet er RMS og ligger naturligt et godt stykke lavere.
-    """
 
-    def __init__(self, parent=None):
+def screen_room(widget: QWidget) -> int:
+    """Så højt må et vindue være, hvis knapperne i bunden skal kunne nås: det
+    ledige på skærmen uden proceslinjen og vinduets egen titellinje."""
+    return widget.screen().availableGeometry().height() - 40
+
+
+class Shrinkable(QScrollArea):
+    """Den del af et vindue, der får en rullebjælke, når skærmen er for lav.
+    Ved 175 % forstørrelse er der kun omkring 530 pixels, og før kunne Gem
+    ende under skærmens kant. Ellers ser den ud som det, der er i den."""
+
+    _MIN_HEIGHT = 90
+
+    def __init__(self, content: QVBoxLayout, parent=None):
         super().__init__(parent)
-        self._level = 0.0     # RMS som 0..1-position på bjælken
-        self._peak = 0.0      # peak-hold som 0..1-position
-        self._clipping = False
-        self.setFixedHeight(16)
+        body = QWidget()
+        body.setObjectName("plain")
+        content.setContentsMargins(0, 0, 0, 0)
+        body.setLayout(content)
+        self.setWidget(body)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFocusPolicy(Qt.NoFocus)
+        policy = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        for child in body.findChildren(QWidget):
+            # Ellers måles teksterne med Qts egen skrift, til vinduet er vist
+            child.ensurePolished()
+            child.installEventFilter(self)
 
-    def set_levels(self, rms: float, peak: float, clipping: bool):
-        self._level = theme.meter_position(rms)
-        self._peak = max(theme.meter_position(peak), self._peak - _PEAK_FALL)
-        self._clipping = clipping
-        self.update()
+    def _sync_bar(self):
+        """Qt lader en rullebjælke blive, når den først har været fremme: den
+        gør teksten smallere, og så er der brug for den. Derfor afgøres det
+        her, ud fra pladsen uden den."""
+        needed = self.heightForWidth(self.width()) > self.height()
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn if needed
+                                        else Qt.ScrollBarAlwaysOff)
 
-    def reset(self):
-        if self._level == 0.0 and self._peak == 0.0 and not self._clipping:
+    def resizeEvent(self, event):
+        self._sync_bar()
+        super().resizeEvent(event)
+
+    def eventFilter(self, watched, event):
+        result = super().eventFilter(watched, event)
+        if watched is self.widget() and event.type() == QEvent.LayoutRequest:
+            self._sync_bar()        # en tekst er blevet længere eller kortere
+        elif event.type() == QEvent.FocusIn and watched is not self.widget():
+            # Qt følger kun fokus, når det flytter inde i området. Kom det
+            # udefra med Tab, stod det på en knap, der ikke kunne ses
+            # (ensureWidgetVisible viser kun markøren i et tekstfelt, ikke
+            # hele feltet)
+            half = watched.height() // 2
+            middle = watched.mapTo(self.widget(), QPoint(0, half)).y()
+            self.ensureVisible(0, middle, 0, half + 12)
+        return result
+
+    def heightForWidth(self, width: int) -> int:
+        layout = self.widget().layout()
+        if layout.hasHeightForWidth():
+            return layout.totalHeightForWidth(width)
+        return layout.totalSizeHint().height()
+
+    def sizeHint(self) -> QSize:
+        width = self.widget().sizeHint().width()
+        return QSize(width, self.heightForWidth(max(width, self.width())))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self.widget().minimumSizeHint().width(),
+                     min(self._MIN_HEIGHT, self.sizeHint().height()))
+
+
+class CheckBox(QCheckBox):
+    """Fluebenet tegnes her. Et stylesheet kan kun vise det som en billedfil,
+    og den ville være uskarp på en skærm med forstørrelse."""
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
             return
-        self._level = 0.0
-        self._peak = 0.0
-        self._clipping = False
-        self.update()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        box = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, option,
+                                          self)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(theme.ON_BLUE), 2.6, Qt.SolidLine,
+                            Qt.RoundCap, Qt.RoundJoin))
+        painter.translate(box.x(), box.y())
+        painter.scale(box.width() / 22, box.height() / 22)
+        painter.drawPolyline([QPointF(5.5, 11.5), QPointF(9.5, 15.5),
+                              QPointF(16.5, 7)])
+
+
+class Lamp(QWidget):
+    """Rund lampe. Rød ved fejl og forvrængning, ellers i tekstens farve."""
+
+    def __init__(self, color: str = theme.RED, size: int = 14, parent=None):
+        super().__init__(parent)
+        self.color = color
+        self.setFixedSize(size, size)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-
-        path = QPainterPath()
-        path.addRoundedRect(rect, 5, 5)
-        painter.setClipPath(path)
-
-        painter.fillRect(rect, QColor(theme.SURFACE_2))
-
-        # Skalamærker ved farveskiftene, så -12 og -6 dB kan aflæses, også
-        # når bjælken står lavt og farverne endnu ikke er nået derop
-        tick = QColor(theme.BORDER).lighter(150)
-        for db in theme.METER_TICKS_DB:
-            x = rect.left() + rect.width() * theme.meter_position_db(db)
-            painter.fillRect(QRectF(x - 0.5, rect.top(), 1.0, rect.height()),
-                             tick)
-
-        if self._level > 0.0:
-            # Gradienten spænder hele bjælken, ikke kun fyldet, så farverne
-            # bliver ved med at betyde de samme dB uanset udslaget
-            grad = QLinearGradient(rect.left(), 0, rect.right(), 0)
-            for stop, color in theme.METER_GRADIENT:
-                grad.setColorAt(stop, QColor(color))
-            fill = QRectF(rect)
-            fill.setWidth(rect.width() * self._level)
-            painter.fillRect(fill, grad)
-
-        if self._peak > 0.0:
-            x = rect.left() + rect.width() * self._peak
-            painter.fillRect(QRectF(x - 1.5, rect.top(), 2.5, rect.height()),
-                             QColor(255, 255, 255, 190))
-
-        if self._clipping:
-            # Massiv blok yderst i skalaen — det er dén, og ikke et højt
-            # udslag, der betyder at lyden faktisk bliver forvrænget
-            width = max(6.0, rect.width() * 0.05)
-            painter.fillRect(
-                QRectF(rect.right() - width, rect.top(), width, rect.height()),
-                QColor(theme.CLIP),
-            )
-
-        painter.setClipping(False)
-        painter.setPen(QColor(theme.BORDER))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(rect, 5, 5)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self.color))
+        painter.drawEllipse(self.rect())
 
 
-class LevelMeter(QWidget):
-    """Navn + bjælke + dB-udlæsning, f.eks.  Stemme ▓▓▓▓░░░░  -12 dB
+class ElidedLabel(QLabel):
+    """Én linje, der ender på … i stedet for at skubbe til vinduet. Lange
+    enhedsnavne kan læses i værktøjstippet."""
 
-    Udlæsningen er sporets højeste sampleværdi (peak) i dBFS — samme tal som
-    den hvide streg på bjælken. Det er dét, der siger noget om afstanden til
-    loftet; klipper signalet, står der KLIP i stedet.
-    """
+    def minimumSizeHint(self) -> QSize:
+        return QSize(20, super().minimumSizeHint().height())
 
-    def __init__(self, label: str, parent=None):
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideRight,
+                                             self.width())
+        painter.drawText(self.rect(), int(self.alignment()), text)
+
+
+class InfoRow(QWidget):
+    """Navn til venstre, værdi til højre: "Mikrofon    stemt i går"."""
+
+    def __init__(self, name: str = "", parent=None):
         super().__init__(parent)
-        self._clipping = False
-        self._db_font_px = 11
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-
-        self._name = QLabel(label)
-        self._name.setObjectName("meterName")
-        self._name.setMinimumWidth(64)
-        layout.addWidget(self._name)
-
-        self._bar = _MeterBar()
-        layout.addWidget(self._bar, stretch=1)
-
-        self._db = QLabel("–∞ dB")
-        self._db.setObjectName("meterDb")
-        self._db.setMinimumWidth(52)
-        self._db.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(self._db)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        self._name = QLabel(name)
+        row.addWidget(self._name)
+        self._lamp = Lamp(size=12)
+        self._lamp.hide()
+        self._value = ElidedLabel("")
+        self._value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        row.addWidget(self._value, 1)
+        row.addWidget(self._lamp)
+        self._px = 16
+        self._look = (theme.INK, False)
+        self._style()
 
     def set_scale(self, s: float):
-        """Skalér bjælkehøjde og typografi med vinduets skalafaktor."""
-        self._bar.setFixedHeight(round(16 * s))
-        self._name.setMinimumWidth(round(64 * s))
-        self._name.setStyleSheet(f"font-size: {round(12 * s)}px;")
-        self._db.setMinimumWidth(round(52 * s))
-        self._db_font_px = round(11 * s)
-        self._restyle_db()
+        self._px = round(16 * s)
+        self._style()
 
-    def _restyle_db(self):
-        """Rød udlæsning mens signalet klipper. Kaldes kun ved skift — et nyt
-        stylesheet koster en gennemregning af hele widgeten."""
-        color = f" color: {theme.CLIP};" if self._clipping else ""
-        self._db.setStyleSheet(f"font-size: {self._db_font_px}px;{color}")
+    def _style(self):
+        color, bold = self._look
+        self._name.setStyleSheet(f"font-size: {self._px}px;")
+        self._value.setStyleSheet(
+            f"font-size: {self._px}px; color: {color};"
+            f"font-weight: {700 if bold else 400};")
 
-    def set_levels(self, rms: float, peak: float, clipping: bool = False):
-        self._bar.set_levels(rms, peak, clipping)
-        if clipping != self._clipping:
-            self._clipping = clipping
-            self._restyle_db()
-        if clipping:
-            self._db.setText("KLIP")
-        elif peak > 0.0:
-            db = max(theme.METER_FLOOR_DB, 20 * math.log10(peak))
-            self._db.setText(f"{db:.0f} dB")
-        else:
-            self._db.setText("–∞ dB")
+    def set(self, name: str, value: str, color: str = theme.INK,
+            bold: bool = False, lamp: bool = False):
+        if self._name.text() != name:
+            self._name.setText(name)
+        if self._value.text() != value:
+            self._value.setText(value)
+        if (color, bold) != self._look:
+            # Et nyt stylesheet koster en gennemregning, så kun ved skift
+            self._look = (color, bold)
+            self._style()
+        self._lamp.setVisible(lamp)
+
+    @property
+    def text(self) -> str:
+        return f"{self._name.text()}: {self._value.text()}"
+
+    def setToolTip(self, text: str):
+        self._value.setToolTip(text)
+
+
+class StatusText(QLabel):
+    """Beskeder til brugeren nederst i hovedvinduet. Har altid plads til to
+    linjer, så knapperne under den ikke flytter sig, når der kommer en."""
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self.setWordWrap(True)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self._px = 16
+        self.set_scale(1.0)
+
+    def set_scale(self, s: float):
+        self._px = round(16 * s)
+        self.setStyleSheet(f"font-size: {self._px}px;")
+        # Først nu er det temaets skrift, der måles. Med Qts egen blev der et
+        # par pixels for lidt plads, og så hoppede knapperne alligevel
+        self.ensurePolished()
+        self.setMinimumHeight(2 * self.fontMetrics().lineSpacing() + 2)
+
+    def showMessage(self, text: str):
+        self.setText(text)
+
+    def currentMessage(self) -> str:
+        return self.text()
+
+
+class TimerLabel(QWidget):
+    """Uret. Cifrene i skriften er ikke lige brede, så de tegnes i hver sin
+    faste kolonne. Ellers rykkede tallene til siden hvert sekund."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._text = "00:00"
+        self._active = False
+        self._px = 44
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+
+    def text(self) -> str:
+        return self._text
+
+    def setText(self, text: str):
+        if text != self._text:
+            self._text = text
+            self.setAccessibleName(text)
+            self.update()
+
+    def set_active(self, active: bool):
+        self._active = active
+        self.update()
+
+    def set_scale(self, s: float):
+        self._px = round(44 * s)
+        self.updateGeometry()
+        self.update()
+
+    def _font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(self._px)
+        return font
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._px * 3, round(self._px * 1.1))
+
+    minimumSizeHint = sizeHint
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        font = self._font()
+        painter.setFont(font)
+        painter.setPen(QColor(theme.INK if self._active else theme.INK_SOFT))
+        metrics = QFontMetrics(font)
+        digit = max(metrics.horizontalAdvance(d) for d in "0123456789")
+        widths = [digit if c.isdigit() else metrics.horizontalAdvance(c) + 4
+                  for c in self._text]
+        x = (self.width() - sum(widths)) / 2
+        for char, width in zip(self._text, widths):
+            painter.drawText(QRectF(x, 0, width, self.height()),
+                             Qt.AlignCenter, char)
+            x += width
+
+
+# ── Måleren ──────────────────────────────────────────────────────────────────
+
+# Hvilket felt niveauet hører til. Feltet følger ordet og ikke viserens plads,
+# så de to aldrig siger hver sit, når der synges lige på en grænse
+_FIELD = {Level.QUIET: None, Level.LOW: 0, Level.SLIGHTLY_LOW: 0,
+          Level.FITS: 1, Level.HIGH: 2, Level.CLIPPING: 2}
+
+
+def level_field(level: Level) -> int | None:
+    """0, 1 eller 2: det felt, der er fyldt. None, når der ikke synges."""
+    return _FIELD[level]
+
+
+def level_color(level: Level) -> str:
+    return {Level.FITS: theme.GREEN, Level.CLIPPING: theme.RED}.get(
+        level, theme.INK)
+
+
+class FieldMeter(QWidget):
+    """Tre felter: for lavt, passer, for højt. Feltet med stemmen er fyldt, og
+    en viser står på det nøjagtige niveau. Farve kun, når den betyder noget:
+    grøn = passer, rød = forvrænget."""
+
+    _GAP = 3.0
+    _ARROW = 9.0
+
+    def __init__(self, field_height: int, parent=None):
+        super().__init__(parent)
+        self._base = field_height
+        self._reading = Reading()
+        self._shown = 0.0
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.set_scale(1.0)
+
+    def set_scale(self, s: float):
+        self.setFixedHeight(round(self._base * s + self._ARROW))
+
+    @property
+    def reading(self) -> Reading:
+        return self._reading
+
+    def set_reading(self, reading: Reading):
+        if reading == self._reading and reading.level is Level.QUIET:
+            return
+        was_quiet = self._reading.level is Level.QUIET
+        self._reading = reading
+        # Viseren glider det halve af vejen hver gang, så den kan følges, men
+        # den er altid inde i det felt, der er fyldt. Ellers sagde ordet ét og
+        # viseren noget andet, lige når niveauet skiftede
+        self._shown = self._inside(self._reading.position if was_quiet else
+                                   (self._shown + self._reading.position) / 2)
+        self.update()
 
     def reset(self):
-        self._bar.reset()
-        if self._clipping:
-            self._clipping = False
-            self._restyle_db()
-        self._db.setText("–∞ dB")
+        self.set_reading(Reading())
 
-    def set_enabled_look(self, enabled: bool):
-        for widget in (self._name, self._bar, self._db):
-            widget.setEnabled(enabled)
-        if not enabled:
-            self._db.setText("—")
+    def _inside(self, position: float) -> float:
+        field = _FIELD[self._reading.level]
+        if field is None:
+            return 0.0
+        margin = 0.02
+        return min((field + 1) / 3 - margin, max(field / 3 + margin, position))
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        area = QRectF(self.rect()).adjusted(0.5, self._ARROW, -0.5, -0.5)
+        width = (area.width() - 2 * self._GAP) / 3
+        active = _FIELD[self._reading.level]
+        color = QColor(level_color(self._reading.level))
+        for i in range(3):
+            rect = QRectF(area.left() + i * (width + self._GAP), area.top(),
+                          width, area.height())
+            painter.setPen(QColor(color if i == active else theme.EDGE))
+            painter.setBrush(color if i == active else QColor(theme.PANEL))
+            painter.drawRoundedRect(rect, 5, 5)
+        if active is None:
+            return
+        x = area.left() + 9 + self._shown * (area.width() - 18)
+        painter.setPen(Qt.NoPen)
+        # Lys kant om viseren, så den også kan ses oven på et fyldt felt
+        painter.setBrush(QColor(theme.BG))
+        painter.drawRect(QRectF(x - 4.5, area.top() - 1, 9, area.height() + 2))
+        painter.setBrush(QColor(theme.INK))
+        painter.drawRect(QRectF(x - 2.5, area.top() - 2, 5, area.height() + 2.5))
+        painter.drawPolygon(QPolygonF([QPointF(x - 8, 0), QPointF(x + 8, 0),
+                                       QPointF(x, self._ARROW)]))
 
 
 # ── Balance ──────────────────────────────────────────────────────────────────
@@ -280,115 +485,57 @@ class _SteadySlider(QSlider):
 
 
 class BalanceSlider(QWidget):
-    """'Melodi ── ● ── Stemme' med udlæsning og en Auto-knap. Værdi 0..1
-    (1 = stemme).
+    """Lydbalancen fra Melodi til Stemme. Værdi 0..1 (1 = kun stemme).
 
-    Med Auto slået til måler mixet selv, hvor højt der synges i forhold til
-    melodien (audio/autobalance.py), og skyderen er finjustering omkring
-    det: midten er præcis det, auto fandt, og udlæsningen viser i dB, hvor
-    meget skyderen flytter derfra. Uden Auto er udlæsningen som før.
+    Med auto=True måler mixet selv, hvor højt der synges i forhold til
+    melodien (audio/autobalance.py), og skyderen er finjustering omkring det:
+    midten er præcis det, auto fandt."""
 
-    steady=True: skyderen reagerer ikke på musehjul og spring-taster (se
-    _SteadySlider), og Auto-knappen tager aldrig tastaturfokus, så
-    mellemrum stadig starter og stopper optagelsen."""
+    # Under så mange dB fra midten hedder det "lidt"
+    _LITTLE_DB = 3.0
 
-    def __init__(self, value: float = 0.5, parent=None, steady: bool = False,
-                 auto: bool = False):
+    def __init__(self, value: float = 0.5, parent=None, auto: bool = False):
         super().__init__(parent)
+        self.auto = auto
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(4)
-
         header = QHBoxLayout()
-        header.setSpacing(8)
-        title = QLabel("Lydbalance")
-        title.setObjectName("meterName")
-        header.addWidget(title)
-
-        self._auto_btn = QPushButton("Auto")
-        self._auto_btn.setObjectName("autoToggle")
-        self._auto_btn.setCheckable(True)
-        self._auto_btn.setChecked(auto)
-        self._auto_btn.setCursor(Qt.PointingHandCursor)
-        # TabFocus: et klik flytter ikke fokus fra titelfeltet i gem-dialogen.
-        # autoDefault fra: ellers ville Enter i dialogen slå Auto til og fra
-        # i stedet for at gemme, når knappen havde fokus
-        self._auto_btn.setFocusPolicy(Qt.NoFocus if steady else Qt.TabFocus)
-        self._auto_btn.setAutoDefault(False)
-        self._auto_btn.setToolTip(
-            "Auto: appen måler, hvor højt der synges i forhold til melodien, "
-            "og lægger stemmen tydeligt over melodien. Skyderen finjusterer "
-            "derfra. Slå fra for at styre balancen helt selv."
-        )
-        self._auto_btn.toggled.connect(self._update_label)
-        header.addWidget(self._auto_btn)
-        header.addStretch(1)
+        header.addWidget(QLabel("Melodi"), 1)
         self._value_label = QLabel("")
-        self._value_label.setObjectName("balanceValue")
+        self._value_label.setObjectName("strong")
         header.addWidget(self._value_label)
+        right = QLabel("Stemme")
+        right.setAlignment(Qt.AlignRight)
+        header.addWidget(right, 1)
         outer.addLayout(header)
 
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        self._left = QLabel("Melodi")
-        self._left.setObjectName("hintLabel")
-        row.addWidget(self._left)
-
-        self._slider = (_SteadySlider if steady else QSlider)(Qt.Horizontal)
+        self._slider = _SteadySlider(Qt.Horizontal)
+        self._slider.setAccessibleName("Lydbalance mellem melodi og stemme")
+        self._slider.setMinimumHeight(30)
         self._slider.setRange(0, 100)
         # round, ikke int: 0.29 * 100 er 28.999..., som int() gør til 28
         self._slider.setValue(round(value * 100))
         self._slider.valueChanged.connect(self._update_label)
-        row.addWidget(self._slider, stretch=1)
-
-        self._right = QLabel("Stemme")
-        self._right.setObjectName("hintLabel")
-        row.addWidget(self._right)
-        outer.addLayout(row)
-
-        self._title = title
+        outer.addWidget(self._slider)
         self._update_label()
 
-    def set_scale(self, s: float):
-        self._title.setStyleSheet(f"font-size: {round(12 * s)}px;")
-        self._value_label.setStyleSheet(f"font-size: {round(11 * s)}px;")
-        self._auto_btn.setStyleSheet(f"font-size: {round(11 * s)}px;")
-        for side in (self._left, self._right):
-            side.setStyleSheet(f"font-size: {round(11 * s)}px;")
-
     def _update_label(self):
-        voice = self._slider.value()
-        if self.auto:
-            self._value_label.setText(self._auto_text(voice))
-        elif voice == 50:
-            self._value_label.setText("neutral")
-        else:
-            self._value_label.setText(f"{100 - voice} · {voice}")
+        self._value_label.setText(self._text(self._slider.value()))
 
-    @staticmethod
-    def _auto_text(voice: int) -> str:
+    def _text(self, voice: int) -> str:
         # Helt ude er et bevidst valg, som auto ikke rører (apply_shift)
         if voice <= 0:
-            return "kun melodi"
+            return "Kun melodi"
         if voice >= 100:
-            return "kun stemme"
+            return "Kun stemme"
         if voice == 50:
-            return "auto"
+            return "Auto" if self.auto else "Lige meget"
         offset = balance_offset_db(voice / 100.0)
-        side = "stemme" if offset > 0 else "melodi"
-        amount = f"{abs(offset):.1f}".replace(".", ",")
-        return f"auto · {side} {amount} dB op"
-
-    @property
-    def auto(self) -> bool:
-        return self._auto_btn.isChecked()
-
-    def set_auto(self, auto: bool):
-        self._auto_btn.setChecked(auto)
-
-    @property
-    def autoChanged(self):
-        return self._auto_btn.toggled
+        text = ("mere stemme" if offset > 0 else "mere melodi")
+        if abs(offset) < self._LITTLE_DB:
+            text = "lidt " + text
+        return f"Auto, {text}" if self.auto else text.capitalize()
 
     @property
     def value(self) -> float:
@@ -406,92 +553,55 @@ class BalanceSlider(QWidget):
 
 
 class RecordButton(QPushButton):
-    """Stor tilstandsknap: idle → recording (pulserende dot) → resolve/busy."""
+    """Den store knap. Blå, når den starter en optagelse; mens der optages, er
+    den lys med en rød lampe. Den røde flade fra før v1.19.0 lignede en fejl
+    og stod i vejen for, at rød kan betyde "forvrænget"."""
 
     _STATES = {
-        "idle":      dict(bg="#2a3038", bg_hover="#333a44", text_color=theme.TEXT,
-                          label="Optag", dot=theme.RED),
-        "recording": dict(bg=theme.RED, bg_hover="#ef5a5f", text_color="white",
-                          label="Stop", dot="white"),
-        "resolve":   dict(bg=theme.AMBER, bg_hover="#ffb84d", text_color="#1b1f24",
-                          label="Gem eller slet optagelsen", dot="#1b1f24"),
-        "busy":      dict(bg=theme.SURFACE, bg_hover=theme.SURFACE,
-                          text_color=theme.SUBTEXT, label="Gemmer…", dot=None),
+        "idle":      ("Optag", theme.BLUE, theme.BLUE_HOVER, theme.ON_BLUE),
+        "recording": ("Stop", theme.PANEL, theme.HOVER, theme.INK),
+        "resolve":   ("Gem eller slet", theme.PANEL, theme.HOVER, theme.INK),
+        "busy":      ("Gemmer…", theme.BG, theme.BG, theme.INK_SOFT),
     }
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.state = "idle"
-        self._phase = 0.0
-        self.setMinimumHeight(72)
+        self.setMinimumHeight(96)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.NoFocus)
-
-        self._pulse = QTimer(self)
-        self._pulse.setInterval(40)
-        self._pulse.timeout.connect(self._tick)
+        self.set_state("idle")
 
     def set_state(self, state: str):
         self.state = state
-        if state == "recording":
-            self._pulse.start()
-        else:
-            self._pulse.stop()
         self.setEnabled(state != "busy")
-        self.update()
-
-    def _tick(self):
-        self._phase += 0.18
+        self.setAccessibleName(self._STATES[state][0])
         self.update()
 
     def paintEvent(self, event):
-        conf = self._STATES[self.state]
+        label, color, hover, text_color = self._STATES[self.state]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        over = self.underMouse() and self.isEnabled()
+        painter.setPen(Qt.NoPen if self.state == "idle" else QColor(theme.LINE))
+        painter.setBrush(QColor(hover if over else color))
+        painter.drawRoundedRect(rect, theme.RADIUS, theme.RADIUS)
 
-        bg = QColor(conf["bg_hover"] if (self.underMouse() and self.isEnabled())
-                    else conf["bg"])
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(bg)
-        radius = min(14.0, rect.height() * 0.18)
-        painter.drawRoundedRect(rect, radius, radius)
-
-        # Typografi og dot skalerer med knappens højde, så knappen kan vokse
-        # med vinduet uden at indholdet ser fortabt ud
-        height = rect.height()
-        font = painter.font()
-        font.setPointSizeF(min(24.0, max(15.0, height * 0.20)))
+        # Skriften følger knappens højde, så knappen kan vokse med vinduet
+        font = QFont(self.font())
+        font.setPixelSize(round(min(44.0, max(26.0, rect.height() * 0.25))))
         font.setBold(True)
         painter.setFont(font)
-
-        label = conf["label"]
-        metrics = painter.fontMetrics()
-        text_w = metrics.horizontalAdvance(label)
-
-        dot_r = min(11.0, max(7.0, height * 0.10))
-        gap = dot_r + 5.0
-        has_dot = conf["dot"] is not None
-        group_w = text_w + (dot_r * 2 + gap if has_dot else 0)
-        x = rect.center().x() - group_w / 2
-
-        if has_dot:
-            dot_color = QColor(conf["dot"])
-            if self.state == "recording":
-                alpha = 0.45 + 0.55 * (0.5 + 0.5 * math.sin(self._phase))
-                dot_color.setAlphaF(alpha)
-            painter.setBrush(dot_color)
-            cy = rect.center().y()
-            if self.state == "recording":
-                painter.drawRoundedRect(
-                    QRectF(x, cy - dot_r, dot_r * 2, dot_r * 2),
-                    dot_r * 0.4, dot_r * 0.4,
-                )
-            else:
-                painter.drawEllipse(QRectF(x, cy - dot_r, dot_r * 2, dot_r * 2))
-            x += dot_r * 2 + gap
-
-        painter.setPen(QColor(conf["text_color"]))
+        text_w = QFontMetrics(font).horizontalAdvance(label)
+        lamp = font.pixelSize() * 0.68 if self.state == "recording" else 0.0
+        gap = lamp * 0.7
+        x = rect.center().x() - (text_w + lamp + gap) / 2
+        if lamp:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(theme.RED))
+            painter.drawEllipse(QRectF(x, rect.center().y() - lamp / 2, lamp, lamp))
+            x += lamp + gap
+        painter.setPen(QColor(text_color))
         painter.drawText(QRectF(x, rect.top(), text_w + 4, rect.height()),
                          Qt.AlignVCenter | Qt.AlignLeft, label)

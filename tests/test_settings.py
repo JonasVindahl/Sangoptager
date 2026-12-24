@@ -52,3 +52,14 @@ def test_auto_balance_is_remembered(home):
     s.auto_balance = False
     s.save()
     assert Settings.load().auto_balance is False
+
+
+def test_tuning_is_remembered_and_the_ceiling_is_never_zero(home):
+    s = Settings()
+    s.tuned_on, s.tuned_mic, s.needs_tuning = "2026-12-23", "G-Track", True
+    s.mic_ceiling = 0.0
+    s.save()
+    loaded = Settings.load()
+    assert (loaded.tuned_on, loaded.tuned_mic, loaded.needs_tuning) == (
+        "2026-12-23", "G-Track", True)
+    assert loaded.mic_ceiling == 0.05

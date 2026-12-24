@@ -55,6 +55,11 @@ class SingleInstanceServer:
             log.warning("Kunne ikke starte instans-vagt: %s",
                         self._server.errorString())
 
+    def close(self):
+        """Slip pladsen, når appen er ved at lukke. Ellers ville en ny
+        instans fronte et vindue, der er på vej væk, og selv lukke."""
+        self._server.close()
+
     def _handle(self):
         socket = self._server.nextPendingConnection()
         if socket is not None:

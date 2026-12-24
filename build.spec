@@ -3,7 +3,10 @@
 
 import os
 
-datas = []
+# Skriften lægges, hvor theme.py leder: ved siden af modulet selv. Licensen
+# (OFL) skal følge med skriften
+datas = [(os.path.join("sangoptager", "ui", "fonts"),
+          os.path.join("sangoptager", "ui", "fonts"))]
 if os.path.isfile(os.path.join("resources", "ffmpeg.exe")):
     datas.append((os.path.join("resources", "ffmpeg.exe"), "."))
 else:
@@ -17,7 +20,7 @@ a = Analysis(
     hiddenimports=["pyaudiowpatch"],
     # numpy bruges kun af testene; disse Qt-moduler rører appen ikke, og de
     # fylder blot i downloaden ved hver selv-opdatering. QtQml/QtQuick står
-    # bevidst IKKE her — QtMultimedia (▶ Lyt) kan trække dem ind indirekte,
+    # bevidst IKKE her — QtMultimedia (Lyt først) kan trække dem ind indirekte,
     # og en sparet MB er ikke værd at risikere prøvelyt-funktionen for.
     excludes=[
         "tkinter", "numpy", "pytest",

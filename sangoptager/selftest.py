@@ -45,18 +45,24 @@ REQUIRED_MODULES = (
     "sangoptager.audio",
     "sangoptager.audio.autobalance",
     "sangoptager.audio.capture",
+    "sangoptager.audio.flac",
     "sangoptager.audio.mixdown",
+    "sangoptager.audio.tuning",
     "sangoptager.library",
     "sangoptager.logsetup",
     "sangoptager.rawarchive",
+    "sangoptager.report",
     "sangoptager.selftest",
     "sangoptager.settings",
     "sangoptager.singleinstance",
     "sangoptager.ui",
+    "sangoptager.ui.dates",
     "sangoptager.ui.main_window",
+    "sangoptager.ui.recordings_dialog",
     "sangoptager.ui.save_dialog",
     "sangoptager.ui.settings_dialog",
     "sangoptager.ui.theme",
+    "sangoptager.ui.tune_dialog",
     "sangoptager.ui.widgets",
     "sangoptager.update",
 )
@@ -281,6 +287,21 @@ def _check_auto_balance(workdir: str) -> str:
             f"melodien → flyttes {shift:+.1f} dB")
 
 
+def _check_flac(workdir: str) -> str:
+    """De rå spor pakkes med den ffmpeg, der følger med exe'en. Kan den ikke
+    det, beholdes de som WAV, og så fylder arkivet det dobbelte, uden at nogen
+    opdager det."""
+    from sangoptager.audio.flac import pack_wav
+
+    wav = os.path.join(workdir, "pak.wav")
+    _write_sine(wav, 440.0, channels=2)
+    before = os.path.getsize(wav)
+    packed = pack_wav(wav)
+    if not packed.endswith(".flac") or os.path.exists(wav):
+        raise RuntimeError("sporet blev ikke pakket")
+    return f"{before} → {os.path.getsize(packed)} bytes"
+
+
 def _check_tags(workdir: str) -> str:
     from mutagen.id3 import ID3
     from mutagen.mp3 import MP3
@@ -323,7 +344,17 @@ def _check_qt(report: _Report) -> None:
         return
     app = holder[0]
 
-    from sangoptager.ui.theme import apply_theme
+    from sangoptager.ui.theme import apply_theme, load_fonts
+
+    def fonts():
+        # Skriften er en datafil, som PyInstaller skal have at vide, at den
+        # skal tage med. Uden den falder appen stille tilbage på Segoe UI
+        missing = load_fonts()
+        if missing:
+            raise RuntimeError("kunne ikke indlæses: " + ", ".join(missing))
+        return "indlæst"
+
+    _step(report, "skrift", fonts)
     _step(report, "tema", lambda: apply_theme(app))
 
     # MainWindow oprettes bevidst ikke: den læser brugerens config.json,
@@ -331,17 +362,38 @@ def _check_qt(report: _Report) -> None:
     # bivirkninger, en selvtest ikke må have. Widgets og dialoger dækker de
     # samme Qt-moduler og hele temaets stylesheet.
     def make_widgets():
+        import datetime
+
         from sangoptager.audio.capture import RecordingResult
+        from sangoptager.rawarchive import Recording
         from sangoptager.settings import Settings
+        from sangoptager.ui.recordings_dialog import (
+            RecordingsDialog,
+            ReportDialog,
+        )
         from sangoptager.ui.save_dialog import SaveDialog
         from sangoptager.ui.settings_dialog import SettingsDialog
-        from sangoptager.ui.widgets import BalanceSlider, LevelMeter, RecordButton
+        from sangoptager.ui.tune_dialog import TuneDialog
+        from sangoptager.ui.widgets import FieldMeter, RecordButton
 
+        class NoMicrophone:
+            """Stemningen åbner først mikrofonen, når vinduet vises. Det sker
+            ikke her, men den spørger om navnet med det samme."""
+
+            mic_label = "Selvtest"
+
+            def start_monitor(self):
+                raise RuntimeError("selvtesten åbner ingen mikrofon")
+
+        song = Recording(os.path.join("findes", "ikke"), "Selvtest",
+                         datetime.datetime(2026, 1, 2, 3, 4))
         widgets = [
-            LevelMeter("Stemme"),
-            # Auto slået til, så knappens :checked-stil også prøves
-            BalanceSlider(0.5, auto=True),
+            FieldMeter(22),
             RecordButton(),
+            TuneDialog(NoMicrophone()),
+            # Læser listen over optagelser, men skriver intet
+            RecordingsDialog(""),
+            ReportDialog(song, ""),
             # Settings() uden load(): standardværdier, intet læses eller skrives
             SettingsDialog(Settings(), [], []),
             SaveDialog(RecordingResult(None, None, 1.0), 0.5, True),
@@ -481,6 +533,7 @@ def _run_checks(report: _Report) -> None:
             else:
                 report.fail("ID3-tags", "sprunget over, fordi mixdown fejlede")
             _step(report, "auto-balance", lambda: _check_auto_balance(workdir))
+            _step(report, "FLAC-pakning", lambda: _check_flac(workdir))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

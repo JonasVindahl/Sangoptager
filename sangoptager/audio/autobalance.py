@@ -34,14 +34,19 @@ from typing import Iterable, Sequence
 
 # Stemmen så mange LU over melodien i de sungne afsnit. Fundet ved lytning
 TARGET_LU = 6.0
-# Største flytning. På de ni optagelser skulle der højst flyttes godt 8 dB.
-# Ved en større forskel flyttes der kun så meget. Er melodien bare skruet
-# langt ned i Windows, kommer den stadig det meste af vejen op. Er der noget
-# galt med et af sporene (forkert kilde, slukket mikrofon), bliver det højst
-# 12 dB værre, og gem-dialogens advarsler om stille spor gælder stadig.
+# Største flytning nedad. På de ni optagelser skulle der højst flyttes godt
+# 8 dB. Ved en større forskel flyttes der kun så meget. Er melodien bare
+# skruet langt ned i Windows, kommer den stadig det meste af vejen op. Er der
+# noget galt med et af sporene (forkert kilde, slukket mikrofon), bliver det
+# højst 12 dB værre, og gem-dialogens advarsler om stille spor gælder stadig.
 # At opgive helt (ingen flytning) ville ramme det første, sandsynlige
 # tilfælde hårdest: en sang som den, hvor stemmen lå 14 LU over melodien
-MAX_SHIFT_DB = 12.0
+MAX_DOWN_DB = 12.0
+# Største flytning opad. Højere end nedad fra v1.19.0: når mikrofonen er
+# stemt, ligger stemmen 9-18 dB under loftet i stedet for lige i det, altså
+# en del lavere mod melodien end på de ni optagelser. Med 12 dB kunne den
+# ende med ikke at nå op over melodien
+MAX_UP_DB = 20.0
 # ebur128 melder én blok hver 100 ms
 FRAME_S = 0.1
 # Mindre sang end dette er for lidt at måle et forhold på
@@ -109,9 +114,8 @@ def measure_shift(voice: Sequence[float], melody: Sequence[float],
     diff = (_energy_mean(voice[i] for i in both)
             - _energy_mean(melody[i] for i in both))
     shift = target_lu - diff
-    capped = abs(shift) > MAX_SHIFT_DB
-    shift = max(-MAX_SHIFT_DB, min(MAX_SHIFT_DB, shift))
-    return AutoResult(shift, diff, sung_s, capped=capped)
+    limited = max(-MAX_DOWN_DB, min(MAX_UP_DB, shift))
+    return AutoResult(limited, diff, sung_s, capped=limited != shift)
 
 
 # ── Balance ↔ dB ────────────────────────────────────────────────────────────
