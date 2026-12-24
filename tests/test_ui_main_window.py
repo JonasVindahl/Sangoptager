@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -509,6 +510,41 @@ def test_trouble_after_the_save_is_not_a_failed_save(window, messages,
     assert messages.shown == []
     assert "Sangen er gemt" in window.status.currentMessage()
     assert not any("IKKE GEMT" in d for d in _archive_dirs())
+
+
+def test_the_next_song_does_not_wait_for_the_packing(window, messages,
+                                                     monkeypatch):
+    """Fars log: næste optagelse går i gang 1-2 sekunder efter et gem."""
+    release, packed = threading.Event(), []
+
+    def slow(folder):
+        release.wait(20)
+        packed.append(os.path.basename(folder))
+    monkeypatch.setattr(mw, "pack_tracks", slow)
+    monkeypatch.setattr(mw, "pack_leftover", lambda: None)
+    try:
+        _record_and_save(window, "Første")
+        first = window._worker
+        assert wait_until(lambda: window.record_btn.state == "idle", 5000)
+        assert first.isRunning() and _temp_tracks() == []
+        press_record(window)
+        assert window.recording
+        # Næste gem er i gang, når den første sang bliver færdigpakket
+        window.fake_mix.mode = "block"
+        window.fake_mix.started.clear()
+        FakeSaveDialog.actions.append(("save", "Anden", 0.5))
+        press_record(window)
+        assert window.fake_mix.started.wait(5)
+        assert window._worker is not first
+        release.set()
+        assert wait_until(lambda: not first.isRunning(), 5000)
+        assert wait_until(lambda: len(packed) == 1, 100)
+        assert window._save_busy and messages.shown == []
+        window.fake_mix.release.set()
+        assert wait_until(lambda: len(packed) == 2, 5000)
+        assert messages.shown == []
+    finally:
+        release.set()
 
 
 def test_a_song_being_saved_is_not_offered_as_forgotten(window, messages):

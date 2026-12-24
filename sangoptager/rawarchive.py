@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import datetime
 import filecmp
+import itertools
 import json
 import os
 import re
 import shutil
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -43,13 +45,19 @@ _UNFINISHED = "undervejs_"
 
 # Står i mappenavnet på kopier af sange, der ikke blev gemt som MP3
 UNSAVED_MARK = "IKKE GEMT"
-# Ligger i mappen, når optagelsen er rapporteret, med datoen som indhold
+# Ligger i mappen, når optagelsen er rapporteret. Første linje er datoen, anden
+# linje navnet på rapportens mappe, så et svar kan findes igen
 REPORTED_FILENAME = "rapporteret.txt"
 
 INFO_FILENAME = "info.json"
 _TRACK_ENDINGS = (".wav", ".flac")
 _FOLDER = re.compile(r"^(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})_(.*)$", re.DOTALL)
 _TIME_FORMAT = "%Y-%m-%d_%H-%M-%S"
+
+
+# Holdes, mens en fil pakkes, og mens en rapport kopierer sporene. Pakningen
+# sletter WAV-filen til sidst, og det må ikke ske midt i en kopi
+tracks_lock = threading.Lock()
 
 
 def raw_archive_dir() -> str:
@@ -127,7 +135,8 @@ def pack_tracks(folder: str) -> None:
     computeren midt i det, ligger WAV-filen der stadig."""
     for name in sorted(os.listdir(folder)):
         if name.endswith(".wav"):
-            pack_wav(os.path.join(folder, name))
+            with tracks_lock:
+                pack_wav(os.path.join(folder, name))
 
 
 def _free_bytes(path: str) -> int:
@@ -172,6 +181,7 @@ class Recording:
     when: datetime.datetime
     unsaved: bool = False               # blev aldrig gemt som MP3
     reported: str = ""                  # dato for sidste rapport
+    report: str = ""                    # navnet på dens mappe
     size: int = 0
     info: dict = field(default_factory=dict, compare=False)
 
@@ -208,8 +218,9 @@ def _recording(entry: os.DirEntry) -> Recording | None:
     if not isinstance(info, dict):
         info = {}
     title = str(info.get("titel") or "") or match.group(2).replace(f" ({UNSAVED_MARK})", "")
+    reported, _, report = _read(entry.path, REPORTED_FILENAME).partition("\n")
     return Recording(entry.path, title, when, UNSAVED_MARK in entry.name,
-                     _read(entry.path, REPORTED_FILENAME),
+                     reported.strip(), report.strip(),
                      sum(f.stat().st_size for f in files), info)
 
 
@@ -231,6 +242,16 @@ def iter_recordings() -> Iterator[Recording]:
             continue
         if rec is not None:
             yield rec
+
+
+def pack_leftover() -> None:
+    """Pak den nyeste optagelse, der stadig ligger som WAV. Lukkes appen lige
+    efter et gem, når pakningen ikke at blive færdig, og den tages så her efter
+    næste sang. Kun én ad gangen, og kun blandt de seneste."""
+    for rec in itertools.islice(iter_recordings(), 30):
+        if not rec.unsaved and any(t.endswith(".wav") for t in rec.tracks):
+            pack_tracks(rec.path)
+            return
 
 
 def list_recordings() -> list[Recording]:

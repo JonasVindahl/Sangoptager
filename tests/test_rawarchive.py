@@ -285,3 +285,21 @@ def test_checksum_is_of_the_sound_and_not_the_file(tmp_path):
     write_wav(a, 0.2, 440)
     write_wav(b, 0.2, 441)
     assert _samples_md5(a) != _samples_md5(b)
+
+
+def test_a_song_left_unpacked_is_packed_later(home, monkeypatch):
+    """Lukkes appen lige efter et gem, ligger sporene stadig som WAV."""
+    from sangoptager import rawarchive
+    packed = []
+    monkeypatch.setattr(rawarchive, "pack_wav", packed.append)
+    for name, file in (("2026-01-01_10-00-00_Gammel", "mic.wav"),
+                       ("2026-01-02_10-00-00_Nyere", "mic.wav"),
+                       ("2026-01-03_10-00-00_Tabt (IKKE GEMT)", "mic.wav"),
+                       ("2026-01-04_10-00-00_Pakket", "mic.flac")):
+        folder = os.path.join(rawarchive.raw_archive_dir(), name)
+        os.makedirs(folder)
+        with open(os.path.join(folder, file), "wb") as fh:
+            fh.write(b"x")
+    rawarchive.pack_leftover()
+    assert [os.path.basename(os.path.dirname(p)) for p in packed] == [
+        "2026-01-02_10-00-00_Nyere"]

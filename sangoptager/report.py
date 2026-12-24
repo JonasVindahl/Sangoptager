@@ -10,19 +10,33 @@ må derfor aldrig ende i GitHub-repoet, som er offentligt.
 from __future__ import annotations
 
 import datetime
+import json
 import os
+import platform
 import shutil
 
 from . import __version__
 from .library import sanitize_title
 from .logsetup import log
-from .rawarchive import INFO_FILENAME, REPORTED_FILENAME, Recording
+from .rawarchive import (
+    INFO_FILENAME,
+    REPORTED_FILENAME,
+    Recording,
+    tracks_lock,
+)
 from .settings import _config_dir
 
 REPORTS_DIRNAME = "_rapporter"
 # En tom .ndignore får Navidrome til at springe mappen over. Ellers dukkede
 # de rå spor op i musikbiblioteket som sange
 _IGNORE_FILENAME = ".ndignore"
+# Det samme som rapport.txt, men til et program. Listen over filer er med,
+# fordi synkroniseringen sender dem i tilfældig rækkefølge: først når alle
+# ligger der i fuld størrelse, er rapporten nået frem
+DATA_FILENAME = "rapport.json"
+# Lægges i rapportens mappe af den, der har set på den, og vises ud for sangen
+REPLY_FILENAME = "svar.txt"
+_REPLY_MAX = 300
 
 REASONS = (
     "Lyden er forvrænget",
@@ -50,6 +64,34 @@ def _text(rec: Recording, reasons: list[str], note: str,
     return "\n".join(lines) + "\n"
 
 
+def _data(rec: Recording, reasons: list[str], note: str, output_dir: str,
+          now: datetime.datetime, missing: list[str], dest: str) -> dict:
+    try:
+        # Hvor den rettede sang skal lægges, set fra sync-mappens rod
+        song = os.path.relpath(str(rec.info["destination"]), output_dir)
+        song = None if song.startswith("..") else song.replace(os.sep, "/")
+    except (KeyError, ValueError):
+        song = None         # aldrig gemt, eller på et andet drev
+    return dict(
+        format=1, sang=rec.title, optaget=f"{rec.when:%Y-%m-%dT%H:%M:%S}",
+        rapporteret=f"{now:%Y-%m-%dT%H:%M:%S}", version=__version__,
+        system=platform.platform(), grunde=reasons, kommentar=note, mp3=song,
+        mangler=missing,
+        filer={e.name: e.stat().st_size for e in os.scandir(dest)})
+
+
+def read_reply(rec: Recording, output_dir: str) -> str:
+    """Svaret på den sidste rapport om optagelsen, eller ""."""
+    if not rec.report or os.path.basename(rec.report) != rec.report:
+        return ""
+    try:
+        with open(os.path.join(output_dir, REPORTS_DIRNAME, rec.report,
+                               REPLY_FILENAME), encoding="utf-8-sig") as fh:
+            return " ".join(fh.read(4 * _REPLY_MAX).split())[:_REPLY_MAX]
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 def write_report(rec: Recording, reasons: list[str], note: str,
                  output_dir: str, now: datetime.datetime | None = None) -> str:
     """Læg rapporten i sync-mappen og returnér dens mappe.
@@ -68,16 +110,18 @@ def write_report(rec: Recording, reasons: list[str], note: str,
     dest = os.path.join(root, name)
     made = False
     try:
-        tracks = rec.tracks
-        if not tracks:
-            raise ReportError("De rå spor findes ikke længere.")
-        os.makedirs(root, exist_ok=True)
-        with open(os.path.join(root, _IGNORE_FILENAME), "a", encoding="utf-8"):
-            pass
-        os.makedirs(dest)
-        made = True
-        for path in tracks:
-            shutil.copy2(path, dest)
+        with tracks_lock:
+            tracks = rec.tracks
+            if not tracks:
+                raise ReportError("De rå spor findes ikke længere.")
+            os.makedirs(root, exist_ok=True)
+            with open(os.path.join(root, _IGNORE_FILENAME), "a",
+                      encoding="utf-8"):
+                pass
+            os.makedirs(dest)
+            made = True
+            for path in tracks:
+                shutil.copy2(path, dest)
 
         missing = []
         mp3 = rec.info.get("destination")
@@ -92,6 +136,10 @@ def write_report(rec: Recording, reasons: list[str], note: str,
                 missing.append(f"{label} ({exc.strerror or exc})")
         with open(os.path.join(dest, "rapport.txt"), "w", encoding="utf-8") as fh:
             fh.write(_text(rec, reasons, note.strip(), now, missing))
+        data = _data(rec, reasons, note.strip(), output_dir, now, missing, dest)
+        with open(os.path.join(dest, DATA_FILENAME), "w",
+                  encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
     except (OSError, ReportError) as exc:
         if made:
             shutil.rmtree(dest, ignore_errors=True)
@@ -100,7 +148,7 @@ def write_report(rec: Recording, reasons: list[str], note: str,
     try:
         with open(os.path.join(rec.path, REPORTED_FILENAME), "w",
                   encoding="utf-8") as fh:
-            fh.write(f"{now:%Y-%m-%d}")
+            fh.write(f"{now:%Y-%m-%d}\n{name}")
     except OSError as exc:
         log.warning("Kunne ikke notere, at optagelsen er rapporteret: %s", exc)
     log.info("Dårlig optagelse rapporteret: '%s' (%s) → %s", rec.title,

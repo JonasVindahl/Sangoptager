@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from ..logsetup import log
 from ..rawarchive import Recording, iter_recordings
-from ..report import REASONS, write_report
+from ..report import REASONS, read_reply, write_report
 from . import theme
 from .dates import day_text, size_text
 from .widgets import CheckBox, ElidedLabel, link_button
@@ -113,6 +113,12 @@ class RecordingsDialog(QDialog):
         when = ElidedLabel(_when_text(rec))
         when.setObjectName("muted")
         words.addWidget(when)
+        reply = read_reply(rec, self._output_dir)
+        if reply:
+            answer = QLabel(f"Svar fra Jonas: {reply}")
+            answer.setTextFormat(Qt.PlainText)
+            answer.setWordWrap(True)
+            words.addWidget(answer)
         layout.addLayout(words, 1)
         button = QPushButton("Rapportér")
         button.setAutoDefault(False)
@@ -220,10 +226,8 @@ class ReportDialog(QDialog):
         title.setObjectName("heading")
         layout.addWidget(title)
         text = QLabel("Den når frem til Jonas gennem sync-mappen, når PC'en "
-                      "er på nettet. Sangen er stadig gemt som normalt."
-                      if not self._rec.unsaved else
-                      "Den når frem til Jonas gennem sync-mappen, når PC'en "
-                      "er på nettet.")
+                      "er på nettet. Når Jonas svarer, står svaret ud for "
+                      "sangen under Optagelser.")
         text.setWordWrap(True)
         layout.addWidget(text)
         layout.addSpacing(8)

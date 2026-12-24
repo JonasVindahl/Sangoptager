@@ -36,14 +36,44 @@ class FakeStream:
         self.closed = True
 
 
+# Som PyAudioWPatch melder dem: loopback-enheden er en ren indgang. Testene
+# gav den tidligere to udgangskanaler, og så skjulte de, at stilheds-
+# afspilningen blev åbnet på den forkerte enhed
+DEVICES = [
+    dict(index=0, name="Testmikrofon", hostApi=2, defaultSampleRate=8000.0,
+         maxInputChannels=1, maxOutputChannels=0, isLoopbackDevice=False),
+    dict(index=1, name="Testhøjttaler [Loopback]", hostApi=2,
+         defaultSampleRate=8000.0, maxInputChannels=2, maxOutputChannels=0,
+         isLoopbackDevice=True),
+    # Samme navn i et andet lydsystem (MME). Den må ikke blive valgt
+    dict(index=2, name="Testhøjttaler", hostApi=0, defaultSampleRate=44100.0,
+         maxInputChannels=0, maxOutputChannels=8, isLoopbackDevice=False),
+    dict(index=3, name="Testhøjttaler", hostApi=2, defaultSampleRate=8000.0,
+         maxInputChannels=0, maxOutputChannels=2, isLoopbackDevice=False),
+]
+
+
 class FakePyAudio:
     """open() leverer streams efter plan: en FakeStream eller en undtagelse."""
 
     def __init__(self, plan):
         self.plan = list(plan)
         self.opened = []
+        self.outputs = []
+        self.devices = DEVICES
+
+    def get_device_count(self):
+        return len(self.devices)
+
+    def get_device_info_by_index(self, index):
+        return self.devices[index]
 
     def open(self, **kwargs):
+        if kwargs.get("output"):
+            self.outputs.append(kwargs)
+            device = self.devices[kwargs["output_device_index"]]
+            if device["maxOutputChannels"] < kwargs["channels"]:
+                raise OSError(-9998, "Invalid number of channels")
         item = self.plan.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -59,11 +89,8 @@ def _windows_backend(plan):
     backend._pa = FakePyAudio(plan)
     backend._streams = []
     backend._keepalive = None
-    backend._mic_info = dict(index=0, name="Testmikrofon",
-                             defaultSampleRate=8000, maxInputChannels=1)
-    backend._loop_info = dict(index=1, name="Testhøjttaler [Loopback]",
-                              defaultSampleRate=8000, maxInputChannels=2,
-                              maxOutputChannels=2)
+    backend._may_keep_awake = True
+    backend._mic_info, backend._loop_info = DEVICES[0], DEVICES[1]
     backend.has_loopback = True
     return backend
 
@@ -88,15 +115,60 @@ def test_windows_open_failure_closes_what_was_opened(tmp_path):
 
 
 def test_windows_start_stream_failure_stops_everything(tmp_path):
-    mic_stream, loop_stream = FakeStream(), FakeStream(fail_start=True)
-    keepalive = FakeStream()
-    backend = _windows_backend([mic_stream, loop_stream, keepalive])
+    # Andet forsøg (uden stilheds-afspilning) fejler også
+    streams = [FakeStream(), FakeStream(fail_start=True), FakeStream(),
+               FakeStream(), FakeStream(fail_start=True)]
+    backend = _windows_backend(streams)
     with pytest.raises(OSError):
         backend.start(str(tmp_path))
-    assert mic_stream.closed and loop_stream.closed and keepalive.closed
-    assert not mic_stream.started
+    assert all(s.closed and not s.started for s in streams)
     assert backend._streams == [] and backend._keepalive is None
     _assert_clean(backend, tmp_path)
+
+
+def test_silence_is_played_on_the_speaker_and_not_on_the_loopback(tmp_path):
+    """Fars log: "[Errno -9998] Invalid number of channels" ved alle 962
+    optagelser. Loopback-enheden har ingen udgang."""
+    backend = _windows_backend([FakeStream(), FakeStream(), FakeStream()])
+    backend.start(str(tmp_path))
+    [output] = backend._pa.outputs
+    assert output["output_device_index"] == 3
+    assert output["channels"] == 2 and output["rate"] == 8000
+    data, _flag = output["stream_callback"](None, 1024, None, 0)
+    assert data == bytes(1024 * 2 * 2)
+    keepalive = backend._keepalive
+    assert keepalive.started
+    backend.stop()
+    assert keepalive.closed and backend._keepalive is None
+
+
+def test_no_speaker_still_records(tmp_path):
+    backend = _windows_backend([FakeStream(), FakeStream()])
+    backend._pa.devices = DEVICES[:3]
+    backend.start(str(tmp_path))
+    assert backend._keepalive is None and len(backend._streams) == 2
+    backend.stop()
+
+
+def test_recording_starts_without_silence_when_the_sound_card_refuses(tmp_path):
+    """En tredje strøm på det samme lydkort må aldrig koste optagelsen."""
+    first = [FakeStream(), FakeStream(fail_start=True), FakeStream()]
+    second = [FakeStream(), FakeStream()]
+    backend = _windows_backend(first + second)
+    backend.start(str(tmp_path))
+    assert all(s.closed for s in first)
+    assert all(s.started for s in second)
+    assert backend._keepalive is None and len(backend.writers) == 2
+    backend.stop()
+
+
+def test_silence_that_cannot_start_is_closed(tmp_path):
+    keepalive = FakeStream(fail_start=True)
+    backend = _windows_backend([FakeStream(), FakeStream(), keepalive])
+    backend.start(str(tmp_path))
+    assert keepalive.closed and backend._keepalive is None
+    assert all(s.started for s in backend._streams)
+    backend.stop()
 
 
 def test_windows_can_start_again_after_failure(tmp_path):

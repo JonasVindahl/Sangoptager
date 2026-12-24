@@ -10,12 +10,16 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 
 from ..logsetup import log
 from .mixdown import _NO_WINDOW, find_ffmpeg
 
 _HASH = re.compile(r"MD5=([0-9a-f]{32})", re.IGNORECASE)
 _TIMEOUT_S = 300
+# BELOW_NORMAL_PRIORITY_CLASS: der pakkes, mens næste sang måske allerede
+# optages, og den går forud
+_LOW_PRIORITY = 0x00004000 if sys.platform == "win32" else 0
 
 
 def _ffmpeg(args: list[str]) -> str:
@@ -23,7 +27,7 @@ def _ffmpeg(args: list[str]) -> str:
         [find_ffmpeg(), "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
          *args],
         stdin=subprocess.DEVNULL, capture_output=True, timeout=_TIMEOUT_S,
-        creationflags=_NO_WINDOW)
+        creationflags=_NO_WINDOW | _LOW_PRIORITY)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace").strip()[-500:]
                            or f"returkode {proc.returncode}")

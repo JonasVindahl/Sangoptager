@@ -50,6 +50,7 @@ from ..logsetup import log
 from ..rawarchive import (
     archive_recording,
     copy_unsaved,
+    pack_leftover,
     pack_tracks,
     prune_archive,
 )
@@ -97,8 +98,11 @@ class SaveWorker(QThread):
 
     def __init__(self, result: RecordingResult, title: str, balance: float,
                  settings: Settings, parent=None, *,
-                 unsaved_copy: str | None = None, auto: bool = False):
+                 unsaved_copy: str | None = None, auto: bool = False,
+                 about: dict | None = None):
         super().__init__(parent)
+        # Det, der ellers kun står i loggen: lydenhederne og sidste stemning
+        self._about = about or {}
         self._result = result
         self._title = title
         self._balance = balance
@@ -144,11 +148,12 @@ class SaveWorker(QThread):
                                                 if mic else None),
                      stemme_top=round(mic.true_peak, 3) if mic else None,
                      mikrofonens_loft=round(mic.ceiling, 3) if mic else None,
+                     **self._about,
                      version=__version__,
                      maaling=measured),
             )
             if archived:
-                self._tidy_up(archived)
+                self._tidy_up()
             log.info("Gemt '%s' → %s (balance=%.2f, normalize=%s, auto=%s)",
                      self._title, dest, self._balance,
                      self._settings.normalize, self._auto)
@@ -167,8 +172,22 @@ class SaveWorker(QThread):
             detail = (str(exc) if isinstance(exc, MixdownError)
                       else f"{type(exc).__name__}: {exc}")
             self.failed.emit(detail, self._copy_unsaved(now, detail))
+            return
+        if archived:
+            self._pack(archived)
 
-    def _tidy_up(self, archived: str):
+    def _pack(self, archived: str):
+        """Kører, efter at sangen er meldt gemt: pakningen lægger omkring en
+        fjerdedel oven i ventetiden, og fars log viser, at næste sang ofte går
+        i gang et sekund eller to efter "Sangen er gemt"."""
+        try:
+            pack_tracks(archived)
+            pack_leftover()
+            prune_archive()
+        except Exception:
+            log.exception("Pakningen af de rå spor fejlede. Sangen er gemt")
+
+    def _tidy_up(self):
         """Sangen er i hus, og de rå spor ligger i arkivet. Går noget galt
         herfra, er det ærgerligt, men sangen er stadig gemt, og det må ikke
         blive meldt som andet."""
@@ -183,10 +202,6 @@ class SaveWorker(QThread):
                 if not os.path.isdir(temp_recording_dir()):
                     break
                 time.sleep(0.5)
-            # Pakkes til sidst, så et strømsvigt midt i det højst koster
-            # pakningen
-            pack_tracks(archived)
-            prune_archive()
         except Exception:
             log.exception("Oprydningen efter gem fejlede. Sangen er gemt")
 
@@ -695,7 +710,7 @@ class MainWindow(QMainWindow):
             self.status.showMessage("Stop optagelsen først.")
             return
         if self._save_busy:
-            # Sporene pakkes, og en rapport ville kopiere dem midt i det
+            # Sangen er ikke i arkivet endnu
             self.status.showMessage("Vent lidt. Sangen er ved at blive gemt.")
             return
         RecordingsDialog(self.settings.output_dir, self).exec()
@@ -1009,8 +1024,12 @@ class MainWindow(QMainWindow):
         self.record_btn.set_state("busy")
         self._save_busy = True
         self._failed_result = result  # bevares hvis gemmet fejler
+        about = dict(
+            lydenheder=self.recorder.device_summary() if self.recorder else None,
+            mikrofon_stemt=self.settings.tuned_on or None)
         self._worker = SaveWorker(result, title, balance, self.settings, self,
-                                  unsaved_copy=self._unsaved_copy, auto=auto)
+                                  unsaved_copy=self._unsaved_copy, auto=auto,
+                                  about=about)
         self._worker.done.connect(self._save_done)
         self._worker.failed.connect(self._save_failed)
         self._worker.finished.connect(self._save_finished)
@@ -1034,6 +1053,8 @@ class MainWindow(QMainWindow):
         """Sikkerhedsnet: done/failed sendes altid før finished. Er der
         stadig ikke meldt tilbage, må knappen ikke blive stående på
         "Gemmer…". Så regnes gemmet for fejlet."""
+        if self.sender() not in (None, self._worker):
+            return      # forrige sang er først nu færdig med at blive pakket
         if self._save_busy:
             log.error("Gem-tråden sluttede uden at melde tilbage")
             self._save_failed("Gem-tråden sluttede uden at melde tilbage", "")

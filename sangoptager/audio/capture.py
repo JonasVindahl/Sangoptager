@@ -636,6 +636,7 @@ class _WindowsBackend(_Backend):
         self._loop_info = self._find_loopback(loop_name)
         self.has_loopback = self._loop_info is not None
         self._keepalive = None   # stilheds-afspilning, se _start_keepalive
+        self._may_keep_awake = True
 
     def _wasapi_index(self):
         try:
@@ -692,6 +693,17 @@ class _WindowsBackend(_Backend):
             pass
         return None
 
+    def _find_speaker(self) -> dict | None:
+        """Den højttaler, loopback-enheden lytter på."""
+        for i in range(self._pa.get_device_count()):
+            info = self._pa.get_device_info_by_index(i)
+            if (info["name"] == self.loop_label
+                    and info.get("hostApi") == self._loop_info.get("hostApi")
+                    and info.get("maxOutputChannels", 0) > 0
+                    and not info.get("isLoopbackDevice")):
+                return info
+        return None
+
     @property
     def mic_label(self) -> str | None:
         return self._mic_info["name"] if self._mic_info else None
@@ -740,15 +752,21 @@ class _WindowsBackend(_Backend):
         for tidligt. Ved at holde endpointet vågent kan hullerne slet ikke
         opstå.
 
+        Der skal afspilles på højttaleren, ikke på loopback-enheden: den er en
+        ren indgang med 0 udgangskanaler. Fra v1.13.0 til v1.18.0 blev den
+        brugt, og så svarede Windows "Invalid number of channels". Fars log
+        viser den fejl ved alle 962 optagelser, og 222 af dem fik huller.
+
         Fejler det, må optagelsen ikke vælte: hul-udfyldningen i _WavWriter
         er sikkerhedsnettet, og loggen afslører at vi er havnet der.
         """
         pyaudio = self._pa_module
         try:
-            device = self._loop_info["index"]
-            # Loopback-enheden peger på det render-endpoint vi vil holde vågent
-            rate = int(self._loop_info["defaultSampleRate"])
-            channels = max(1, int(self._loop_info.get("maxOutputChannels") or 2))
+            speaker = self._find_speaker()
+            if speaker is None:
+                raise OSError(f"højttaleren {self.loop_label} findes ikke")
+            rate = int(speaker["defaultSampleRate"])
+            channels = int(speaker["maxOutputChannels"])
             silence = bytes(2 * channels * 1024)
 
             def callback(in_data, frame_count, time_info, status):
@@ -759,7 +777,7 @@ class _WindowsBackend(_Backend):
                 channels=channels,
                 rate=rate,
                 output=True,
-                output_device_index=device,
+                output_device_index=speaker["index"],
                 frames_per_buffer=1024,
                 stream_callback=callback,
                 start=False,
@@ -774,12 +792,25 @@ class _WindowsBackend(_Backend):
     def start(self, out_dir: str):
         try:
             self._start(out_dir)
-        except BaseException:
+        except BaseException as exc:
             # Fx "Insufficient memory" fra den anden stream: det der nåede at
             # blive åbnet, skal lukkes igen, så næste tryk på Optag starter
             # fra en ren tilstand (ægte log: ti tryk, ti fejl i træk)
+            kept_awake = self._keepalive is not None
             self._abort_start()
-            raise
+            if not kept_awake or not isinstance(exc, Exception):
+                raise
+            # Stilheds-afspilningen er en strøm mere på det samme lydkort. Kan
+            # det ikke klare den, er en optagelse med huller stadig langt
+            # bedre end ingen
+            log.warning("Optagelsen kunne ikke starte med stilheds-afspilning "
+                        "(%s). Prøver uden", exc)
+            self._may_keep_awake = False
+            try:
+                self._start(out_dir)
+            except BaseException:
+                self._abort_start()
+                raise
 
     def _abort_start(self):
         streams = list(self._streams)
@@ -834,7 +865,8 @@ class _WindowsBackend(_Backend):
             self.loop_path = os.path.join(out_dir, LOOP_FILENAME)
             self.loop_writer = _WavWriter(self.loop_path, loop_ch, loop_rate)
             self._open_stream(self._loop_info, self.loop_writer, loop_ch, loop_rate)
-            self._start_keepalive()
+            if self._may_keep_awake:
+                self._start_keepalive()
 
         # Alt er klar — ét fælles nulpunkt, og så i gang. Stilheds-afspilningen
         # startes FØRST, så endpointet allerede er vågent, når loopbacken
@@ -844,7 +876,7 @@ class _WindowsBackend(_Backend):
                 self._keepalive.start_stream()
             except OSError as exc:
                 log.warning("Stilheds-afspilningen kunne ikke starte: %s", exc)
-                self._keepalive = None
+                self._close_keepalive()
 
         start_ts = time.monotonic()
         for writer in self.writers:
@@ -873,17 +905,21 @@ class _WindowsBackend(_Backend):
 
         # Stilheds-afspilningen skal først slippe enheden, når der ikke
         # optages mere — ellers kunne endpointet nå at sove i halen
-        if self._keepalive is not None:
-            try:
-                self._keepalive.stop_stream()
-                self._keepalive.close()
-            except OSError:
-                pass
-            self._keepalive = None
+        self._close_keepalive()
 
         for writer in self.writers:
             writer.close()
         return self._take_stats()
+
+    def _close_keepalive(self):
+        stream, self._keepalive = self._keepalive, None
+        if stream is None:
+            return
+        for action in (stream.stop_stream, stream.close):
+            try:
+                action()
+            except OSError:
+                pass
 
     def close(self):
         self.stop()

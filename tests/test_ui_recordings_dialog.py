@@ -114,6 +114,23 @@ def test_failed_report_can_be_tried_again(show, home, monkeypatch):
     assert wait_until(lambda: dlg.sent, 5000)
 
 
+def test_a_reply_is_shown_next_to_the_song(show, home):
+    _archive(2)
+    sync = home / "Sync"
+    folder = sync / "_rapporter" / "2026-03-02_10-00-00_Sang 000"
+    folder.mkdir(parents=True)
+    (folder / "svar.txt").write_text("Den er <b>rettet</b>.", encoding="utf-8")
+    rec = list_recordings()[-1]
+    with open(os.path.join(rec.path, "rapporteret.txt"), "w",
+              encoding="utf-8") as fh:
+        fh.write(f"2026-03-02\n{folder.name}")
+    dlg = show(RecordingsDialog, str(sync))
+    replies = [label for label in dlg.findChildren(rd.QLabel)
+               if label.text().startswith("Svar fra Jonas")]
+    assert [r.text() for r in replies] == ["Svar fra Jonas: Den er <b>rettet</b>."]
+    assert replies[0].textFormat() == rd.Qt.PlainText
+
+
 def test_the_list_shows_what_was_reported(show, monkeypatch):
     _archive(1)
 
