@@ -4,9 +4,10 @@ Windows-app der optager mikrofon + systemlyd til to spor og gemmer dem som MP3
 i en sync-mappe. Se `README.md` for hvordan den virker og hvorfor.
 
 **Det vigtigste at vide først:** appen opdaterer sig selv. Den kører på en
-rigtig persons PC og henter nye versioner fra GitHub Releases ved opstart. En
-udgivelse er derfor ikke en neutral handling — den lander hos brugeren af sig
-selv, uden at nogen trykker på noget.
+rigtig persons PC og tilbyder nye versioner fra GitHub Releases ved opstart. En
+udgivelse er derfor ikke en neutral handling — den dukker op hos brugeren af sig
+selv, og et tryk på "Opdatér nu" installerer den. Trykker ingen, bliver den gamle
+version ved med at køre: v1.16.0 blev tilbudt 59 gange, før der skete noget.
 
 ## Udgivelse sker automatisk ved merge til main
 
@@ -134,6 +135,14 @@ først.
 - **Lyd-callbacken må ikke blokere.** `_WavWriter.write` kalder ingen disk-I/O
   og allokerer ikke; skrivningen sker i en writer-tråd. Hold det sådan, ellers
   tabes samples.
+- **En rapport om en dårlig optagelse** undersøges med `scripts/rapport.py`; hele
+  vejen fra rapport til rettelse står i README. Rapporten er privat, og repoet er
+  offentligt: ingen lyd, sangtitler eller linjer fra loggen i commits, PR'er og
+  issues.
+- **Lydkoden på Windows kan prøves uden en Windows-PC.** `LABSN/sound-ci-helpers`
+  lægger et virtuelt lydkort ind på en GitHub-runner, og så virker både mikrofon
+  og loopback. Testene med falske streams fangede ikke, at stilheds-afspilningen
+  blev åbnet på den forkerte enhed i alle versioner fra v1.13.0 til v1.18.0.
 - **Synkroniseringen mellem sporene er løst i optagelsen, ikke i mixet.** Fire
   tidligere forsøg på at kompensere i ffmpeg-filteret gjorde det værre. Læs
   `build_filter`s docstring, før du overvejer et femte.

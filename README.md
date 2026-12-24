@@ -82,14 +82,34 @@ skulle gøre ved det.
 **Optagelser** nederst i hovedvinduet er listen over det, der er optaget. Ud
 for hver sang er der en knap, **Rapportér**: sæt kryds ved det, der var galt,
 eller skriv det, og tryk Send. Appen lægger så en mappe i
-`<sync-mappe>\_rapporter\` med de rå spor, MP3'en, `info.json`, loggen og en
-`rapport.txt`.
+`<sync-mappe>\_rapporter\` med de rå spor, MP3'en, `info.json`, loggen,
+`rapport.txt` til mennesker og `rapport.json` til programmer.
 
 Appen sender ikke selv noget. Det er synkroniseringen, der i forvejen flytter
 sangene, der tager rapporten med, så der er ingen server, konto eller
 adgangskode, der kan holde op med at virke. Mappen har en tom `.ndignore`, så
-Navidrome ikke viser de rå spor som sange. Der kommer ingen besked, når en
-rapport er landet: man skal selv kigge i mappen.
+Navidrome ikke viser de rå spor som sange. Et script, der laver spillelister ud
+fra mapperne, skal selv springe mapper med `.ndignore` over.
+
+**Fra rapport til rettelse:**
+
+1. Syncthing sender filerne i tilfældig rækkefølge. `rapport.json` har en liste
+   over dem med størrelser, så modtageren kan se, om alt er nået frem.
+2. `python scripts/rapport.py se <mappe>` måler på de rå spor og siger, hvad der
+   er galt, og hvad der bør gøres: skårne toppe med tidspunkter, stille spor,
+   huller i melodien, forskydning mellem stemme og melodi, og balancen.
+3. Kan sangen reddes, laver `scripts/rapport.py ret <mappe> --ud sang.mp3` den
+   igen fra de rå spor, evt. med `--balance` og `--flyt-melodi`. Den lægges oven
+   i den gamle; stien står som `mp3` i `rapport.json`. Er det en fejl i appen,
+   rettes den i koden, og optagelsen er prøven på, at det hjalp.
+4. Skriv et kort svar i `svar.txt` i rapportens mappe. Når det er synkroniseret
+   tilbage, står det ud for sangen under Optagelser.
+
+Med en G-Track Pro ligger melodien 40-50 ms for tidligt i forhold til stemmen.
+Det er målt på den svage musik fra hovedtelefonerne, som mikrofonen fanger, i fem
+af ni rigtige sange; i de sidste fire var den for svag til et svar. Loopback
+optager lyden, før den når ud i hovedtelefonerne, og der synges efter det, der
+høres. Appen retter det ikke endnu.
 
 Læg aldrig en rapport i GitHub-repoet. Det er offentligt, og en rapport
 rummer en privat optagelse.
@@ -197,7 +217,9 @@ kun leverer data, mens der faktisk afspilles lyd.
 
 For det første afspiller appen selv konstant, uhørlig stilhed på melodikildens
 enhed, så længe der optages. Så har Windows altid noget at rendere, endpointet
-sover ikke, og loopbacken leverer uafbrudt.
+sover ikke, og loopbacken leverer uafbrudt. (Fra v1.13.0 til v1.18.0 blev
+   stilheden sendt til loopback-enheden, som ingen udgang har. Det fejlede ved
+   hver optagelse, og kun udfyldningen herunder virkede.)
 
 For det andet — som sikkerhedsnet, hvis det skulle svigte — sammenlignes ved
 hver buffer den forløbne tid med hvor meget sporet har modtaget. Mangler der

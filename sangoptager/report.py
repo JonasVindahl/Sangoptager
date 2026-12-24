@@ -12,8 +12,8 @@ from __future__ import annotations
 import datetime
 import json
 import os
-import platform
 import shutil
+import sys
 
 from . import __version__
 from .library import sanitize_title
@@ -64,6 +64,14 @@ def _text(rec: Recording, reasons: list[str], note: str,
     return "\n".join(lines) + "\n"
 
 
+def _system() -> str:
+    # Ikke platform.platform(): den spørger WMI på Windows, som kan hænge eller
+    # fejle, og en rapport må ikke gå tabt på et versionsnummer
+    if sys.platform == "win32":
+        return "Windows " + ".".join(map(str, sys.getwindowsversion()[:3]))
+    return sys.platform
+
+
 def _data(rec: Recording, reasons: list[str], note: str, output_dir: str,
           now: datetime.datetime, missing: list[str], dest: str) -> dict:
     try:
@@ -75,7 +83,7 @@ def _data(rec: Recording, reasons: list[str], note: str, output_dir: str,
     return dict(
         format=1, sang=rec.title, optaget=f"{rec.when:%Y-%m-%dT%H:%M:%S}",
         rapporteret=f"{now:%Y-%m-%dT%H:%M:%S}", version=__version__,
-        system=platform.platform(), grunde=reasons, kommentar=note, mp3=song,
+        system=_system(), grunde=reasons, kommentar=note, mp3=song,
         mangler=missing,
         filer={e.name: e.stat().st_size for e in os.scandir(dest)})
 
