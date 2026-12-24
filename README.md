@@ -218,8 +218,8 @@ kun leverer data, mens der faktisk afspilles lyd.
 For det første afspiller appen selv konstant, uhørlig stilhed på melodikildens
 enhed, så længe der optages. Så har Windows altid noget at rendere, endpointet
 sover ikke, og loopbacken leverer uafbrudt. (Fra v1.13.0 til v1.18.0 blev
-   stilheden sendt til loopback-enheden, som ingen udgang har. Det fejlede ved
-   hver optagelse, og kun udfyldningen herunder virkede.)
+stilheden sendt til loopback-enheden, som ingen udgang har. Det fejlede ved hver
+optagelse, og kun udfyldningen herunder virkede.)
 
 For det andet — som sikkerhedsnet, hvis det skulle svigte — sammenlignes ved
 hver buffer den forløbne tid med hvor meget sporet har modtaget. Mangler der
